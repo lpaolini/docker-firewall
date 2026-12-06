@@ -9,7 +9,9 @@ other and to reach any destination outside.
 
 `dfw` lets you control which inbound and outbound connections each container
 may establish, using simple firewall rules. Only the networks named in the
-rules are filtered; all others keep Docker's default behaviour.
+rules are filtered. Other networks keep Docker's default behaviour, but a
+container that is also on a filtered network can't use them: dfw drops its
+traffic there.
 
 The kernel enforces the rules, in an nftables table on the networks' bridge
 ports. A new container is blocked from its first packet until its rules are
@@ -21,16 +23,32 @@ in place, and a container that no rule mentions has no network access.
 
 To run:
 
-- Debian 13 (trixie), amd64 or arm64.
-- Docker from Debian (`docker.io`) or from Docker (`docker-ce`). Filtered
-  networks must use the bridge driver.
+- Debian 13 (trixie), amd64 or arm64, or 64-bit Raspberry Pi OS based on it.
+  On Raspberry Pi OS, update to kernel 6.18.64 or later first
+  (`sudo apt full-upgrade`).
+- Docker, either Debian's `docker.io` package or `docker-ce` from Docker's own
+  repository.
 - A kernel with `CONFIG_NF_CONNTRACK_BRIDGE` and `CONFIG_NFT_BRIDGE_META`
-  (Debian's has both).
+  enabled.
+
+  To check if they are available in your kernel:
+
+  ```sh
+  grep -E 'CONFIG_(NF_CONNTRACK_BRIDGE|NFT_BRIDGE_META)' /boot/config-$(uname -r)
+  ```
+
+  Both should show `=m` (or `=y`):
+
+  ```
+  CONFIG_NFT_BRIDGE_META=m
+  CONFIG_NF_CONNTRACK_BRIDGE=m
+  ```
+
 - `nftables` and `conntrack`, installed as package dependencies.
 
 To build:
 
-- Go 1.24 or later (`golang-go` in Debian 13). Standard library only.
+- Go 1.24 or later (`golang-go` in Debian 13). Standard library only, no third-party dependencies.
 - `debhelper`, for the Debian package.
 
 ## Install
@@ -52,7 +70,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 sudo apt install ./dfw_0.1.4_amd64.deb
 ```
 
-Installing changes no traffic, even after a reboot, until you run
+Installing doesn't enable traffic filtering, even after a reboot, until you run
 `dfw enable`.
 
 ### Development builds
@@ -88,7 +106,7 @@ allow [api-gateway] -> 10.10.20.20:8443/tcp      # a payment service on the LAN
 allow 10.10.30.0/24 -> [database]:5432/tcp       # admins on the office subnet
 ```
 
-`network` names a Docker network to filter; repeat it for several. The same
+`network` names a Docker network to filter; multiple networks can be filtered. The same
 rules apply to containers on all of them. Here:
 
 - Only `reverse-proxy` takes connections from the internet, on TCP 80 and
@@ -190,12 +208,19 @@ command that opens the containers.
 
 ### Multiple networks
 
-A container gets its rules on each filtered network it is on. dfw adds no
-firewall between networks: Docker already isolates bridge networks from each
-other. So `allow [a] -> [b]`, with `a` and `b` on different networks, allows
+A container gets its rules on each filtered network it is on. If it is also
+on an unfiltered network, dfw drops its traffic there instead, since it can't
+apply the rules (see [Limitations](#limitations) for the exceptions).
+
+dfw adds no firewall between networks: Docker already isolates bridge
+networks from each other. So `allow [a] -> [b]`, with `a` and `b` on different networks, allows
 nothing in practice; put them on a common filtered network.
 
 ### Network settings
+
+dfw filters bridge networks only, Docker's default driver; `dfw check`
+reports a filtered network that uses another driver (macvlan, ipvlan,
+overlay).
 
 dfw reads each container's addresses from Docker, so a filtered bridge
 network's addressing doesn't matter: custom subnets, `--ip-range`,
