@@ -268,7 +268,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	// Only informative: a failed read must never stop dfw apply.
 	counts, err := counters()
 	if err != nil {
-		fmt.Printf("warning: can't read the packet counts: %v\n", err)
+		fmt.Printf("warning: can't read the connection counts: %v\n", err)
 	}
 	// One line per peer, its columns as wide as the longest in the output.
 	width, pwidth := 0, 0
