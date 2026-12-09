@@ -1,3 +1,12 @@
+dfw (0.2.2) unstable; urgency=medium
+
+  * README: a container on both a filtered and an unfiltered network has
+    its traffic on the unfiltered one dropped, and only bridge networks are
+    filtered. Raspberry Pi OS is listed as supported, with its minimum
+    kernel and how to check the kernel for the required options.
+
+ -- dfw maintainers <lookap.dev@gmail.com>  Wed, 09 Dec 2026 14:04:04 +0100
+
 dfw (0.2.1) unstable; urgency=medium
 
   * :icmp rules allow ping only: ICMP echo requests (ICMPv6 for IPv6).
