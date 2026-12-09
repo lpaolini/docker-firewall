@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,5 +149,16 @@ func TestShow(t *testing.T) {
            dropped                    0
 `; got != want {
 		t.Errorf("stats:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestOnly(t *testing.T) {
+	w := testWorld("network web\nnetwork admin\n", "proxy@web@10.0.0.2", "api@web@10.0.0.3", "metrics@admin@10.1.0.2")
+	w.ctrs[1].service = "backend"
+	if !w.only("backend") || len(w.ctrs) != 1 || w.ctrs[0].name != "api" || !slices.Equal(w.cfg.Networks, []string{"web"}) {
+		t.Errorf("only(backend) kept %d containers, networks %v; want api on web", len(w.ctrs), w.cfg.Networks)
+	}
+	if w.only("nobody") {
+		t.Error("only(nobody) matched")
 	}
 }

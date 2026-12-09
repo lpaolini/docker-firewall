@@ -3,7 +3,7 @@
 dfw \- firewall for the containers on chosen Docker networks
 .SH SYNOPSIS
 .B dfw
-.RB { check " [" \fIFILE\fP "] | " diff " [" \fIFILE\fP "] | " stats | apply | enable | disable | version }
+.RB { check " [" \fIFILE\fP "] | " diff " [" \fIFILE\fP "] | " stats " [" \fINAME\fP "] | " apply | enable | disable | version }
 .SH DESCRIPTION
 .B dfw
 filters the traffic of the containers on the Docker bridge networks named in
@@ -31,8 +31,10 @@ connections the edited rules (or
 alone) add to or remove from the rules last applied. Changes nothing. Exits
 1 if the rules have errors or dfw is not enabled.
 .TP
-.B stats
-For each running container on the filtered networks, show each peer and
+.BR stats " [" \fINAME\fP ]
+For each running container on the filtered networks (or only those that
+.RI [ NAME ]
+matches in the rules), show each peer and
 port the rules in force allow, with the connections it let start, and a
 .B dropped
 line with the attempts none allows, where a retry may count again. A line
@@ -40,7 +42,8 @@ whose container dfw hasn't opened yet shows
 .BR - .
 The counts start from zero each time the table is replaced: when rules are
 applied, or a container on the filtered networks starts or stops. Changes
-nothing. Exits 1 if dfw is not enabled.
+nothing. Exits 1 if dfw is not enabled, or no container matches
+.IR NAME .
 .TP
 .B apply
 Apply the edited rules to the running dfw and wait, up to 30 seconds, until

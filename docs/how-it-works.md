@@ -63,9 +63,9 @@ timeout and leaves an intact table untouched, so containers keep their rules
 when Docker restarts. Nothing removes the table except `dfw disable`.
 
 The other commands are `dfw check [FILE]` (read-only review),
-`dfw diff [FILE]` (what `dfw apply` would change), `dfw stats` (connection
-counts), `dfw enable`, `dfw apply`, `dfw disable`, `dfw active` (used by the
-package's `prerm`) and `dfw version`.
+`dfw diff [FILE]` (what `dfw apply` would change), `dfw stats [NAME]`
+(connection counts), `dfw enable`, `dfw apply`, `dfw disable`, `dfw active`
+(used by the package's `prerm`) and `dfw version`.
 
 ## The base table
 

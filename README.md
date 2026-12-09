@@ -196,10 +196,10 @@ command that opens the containers.
 
 - `journalctl -u dfw` shows errors (repeated on every reconcile while they
   last) and warnings (logged once).
-- `sudo dfw stats` shows, for each container, each peer and port the rules
-  in force allow, with the connections it let start, and on the `dropped`
-  lines, the attempts none allows (a client that retries may count once per
-  try):
+- `sudo dfw stats [NAME]` shows, for each container (or those `[NAME]`
+  matches), each peer and port the rules in force allow, with the
+  connections it let start, and on the `dropped` lines, the attempts none
+  allows (a client that retries may count once per try):
 
   ```
   network web (bridge br-1a2b3c4d5e6f)

@@ -44,7 +44,7 @@ const usage = `usage: dfw <command>
 
   check [FILE]   check the rules in a specified file or all
   diff [FILE]    show what apply would change
-  stats          count the connections each rule let start
+  stats [NAME]   count the connections each rule let start
   apply          apply all rules
   enable         start filtering
   disable        stop filtering
@@ -65,7 +65,7 @@ func main() {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	_ = fs.Parse(args)
-	if fs.NArg() > 1 || fs.NArg() == 1 && cmd != "check" && cmd != "diff" {
+	if fs.NArg() > 1 || fs.NArg() == 1 && cmd != "check" && cmd != "diff" && cmd != "stats" {
 		fs.Usage()
 		os.Exit(2)
 	}
@@ -83,7 +83,7 @@ func main() {
 	case "diff":
 		err = cmdDiff(fs.Arg(0))
 	case "stats":
-		err = cmdStats()
+		err = cmdStats(fs.Arg(0))
 	case "enable":
 		err = cmdEnable()
 	case "apply":
@@ -288,10 +288,10 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	return len(cfg.Errors), files, nil
 }
 
-// cmdStats shows, for each running container on the filtered networks, the
-// connections each line of the active rules let start, and the attempts none
-// allowed. Changes nothing.
-func cmdStats() error {
+// cmdStats shows, for each running container on the filtered networks (or
+// those named name), the connections each line of the active rules let
+// start, and the attempts none allowed. Changes nothing.
+func cmdStats(name string) error {
 	st, err := nft.List(nil)
 	if errors.Is(err, nft.ErrNoTable) {
 		return errors.New("dfw is not enabled, so nothing is counted")
@@ -309,8 +309,21 @@ func cmdStats() error {
 	if err != nil {
 		return err
 	}
+	if name != "" && !w.only(name) {
+		return fmt.Errorf("no running container on the filtered networks is named %s", name)
+	}
 	fmt.Print(w.show(st.Counters))
 	return nil
+}
+
+// only keeps the containers that [name] would match in the rules, and the
+// networks they are on. It reports whether any matched.
+func (w *world) only(name string) bool {
+	w.ctrs = slices.DeleteFunc(w.ctrs, func(c *ctr) bool { return c.name != name && c.service != name })
+	w.cfg.Networks = slices.DeleteFunc(slices.Clone(w.cfg.Networks), func(n string) bool {
+		return !slices.ContainsFunc(w.ctrs, func(c *ctr) bool { _, on := c.info.NetworkSettings.Networks[n]; return on })
+	})
+	return len(w.ctrs) > 0
 }
 
 // show lists the containers on each filtered network, by name, each under
