@@ -170,7 +170,8 @@ MACs.
 3. Drop connections marked as refused (below).
 4. Accept `ct state established,related`; drop anything else that isn't
    `new`.
-5. Accept new connections matching the outbound allow sets.
+5. Count new connections against each line `dfw check` shows, without a
+   verdict, then accept those matching the outbound allow sets.
 6. Count and drop.
 
 `c<id>_in` is the same without the source checks (it accepts any ARP and any
@@ -184,6 +185,16 @@ protocol, address · protocol · port for port rules, and addresses for
 `:icmp`, which accept only echo requests: an ICMP error about a connection
 passes as `related` to it, so a ping is the only ICMP message a rule needs to
 start. Container names are resolved through the Docker API, never DNS.
+
+Each line `dfw check` shows (one peer, with its ports) has a named counter,
+`c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's
+text, and is counted by rules with the line's own addresses inline, placed
+before the accepts so that they see every new connection. A connection that
+matches overlapping lines counts on each. The drop rules count into
+`c<id>_out_drop` and `c<id>_in_drop`. `dfw check` reads them from the table
+and finds a line's counter by the same hash, so an edited line shows `-`
+until it is applied. Since every change replaces the whole table, the counts
+start again from zero.
 
 **Refused connections:** routed traffic to a published port is confirmed by
 conntrack before the bridge drops it, so a compromised container could

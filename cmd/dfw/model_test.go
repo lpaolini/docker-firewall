@@ -364,6 +364,20 @@ func TestPeerPort(t *testing.T) {
 	}
 }
 
+func TestGroup(t *testing.T) {
+	es, err := rules.Parse("[db]:5432/tcp, internet:443/tcp, [db]:icmp, [db]:5432/tcp, internet:80/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range group(es) {
+		got = append(got, fmt.Sprintf("%s (%d)", l.key(), len(l.entries)))
+	}
+	if want := []string{"[db] 5432/tcp, icmp (3)", "internet 443/tcp, 80/tcp (2)"}; !slices.Equal(got, want) {
+		t.Errorf("group = %q, want %q", got, want)
+	}
+}
+
 // TestSharing checks that a rule naming a container that uses a filtered
 // container's network says whose rules it gets.
 func TestSharing(t *testing.T) {

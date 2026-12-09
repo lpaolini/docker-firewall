@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +27,14 @@ func sample() Ruleset {
 	}
 	out, _ := rules.Parse("[b]:5432, 10.10.20.20, internet, [2001:db8::/32]:443/tcp, 10.20.0.0/16:icmp")
 	in, _ := rules.Parse("[b]:8080/tcp, host:80, lan:icmp")
+	// Counted as dfw check shows them: by the other end.
+	count := func(es []rules.Entry, out bool, line string, idx ...int) Counted {
+		var sel []rules.Entry
+		for _, i := range idx {
+			sel = append(sel, es[i])
+		}
+		return Counted{Line: line, Allow: rules.Resolve(sel, env, out)}
+	}
 	return Ruleset{Open: []string{"docker0", "br-0123456789ab"}, Blocked: []int{14}, Containers: []Container{
 		{
 			ID: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -34,6 +44,9 @@ func sample() Ruleset {
 				{Ifindex: 12, MAC: mac2, IPv4: netip.MustParseAddr("10.201.251.2")},
 			},
 			In: rules.Resolve(in, env, false), Out: rules.Resolve(out, env, true),
+			CountOut: []Counted{count(out, true, "[b] 5432", 0), count(out, true, "internet any", 2),
+				count(out, true, "2001:db8::/32 443/tcp", 3), count(out, true, "10.20.0.0/16 icmp", 4)},
+			CountIn: []Counted{count(in, false, "[b] 8080/tcp", 0), count(in, false, "lan icmp", 2)},
 		},
 		{
 			ID:    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
@@ -251,6 +264,12 @@ func TestChainOrder(t *testing.T) {
 			t.Errorf("out chain's %q pin (rule %d) does not precede the first destination accept (rule %d)", pin, pi, firstDstAccept)
 		}
 	}
+	// Counting rules only count: they must never decide a packet's fate.
+	for _, r := range append(slices.Clone(out[:len(out)-1]), in[:len(in)-1]...) {
+		if strings.Contains(r, "counter") && (strings.HasSuffix(r, " accept") || strings.HasSuffix(r, " drop")) {
+			t.Errorf("counting rule has a verdict: %q", r)
+		}
+	}
 	// A connection refused earlier (its mark set) must be dropped before the
 	// established/related accept, in both directions.
 	for _, name := range []string{"out", "in"} {
@@ -263,6 +282,24 @@ func TestChainOrder(t *testing.T) {
 		if mark < 0 || est < 0 || mark > est {
 			t.Errorf("%s chain: refused-mark drop (rule %d) must precede the established accept (rule %d)", name, mark, est)
 		}
+	}
+}
+
+// TestCountingOnly checks that counting changes nothing else: without its
+// line counters and the rules that count into them, the table is the one
+// rendered without counting. TestChainOrder checks those rules have no verdict.
+func TestCountingOnly(t *testing.T) {
+	with, without := sample(), sample()
+	for i := range without.Containers {
+		without.Containers[i].CountIn, without.Containers[i].CountOut = nil, nil
+	}
+	re := regexp.MustCompile(`(?m)^\t(\t.* counter name |counter )c[0-9a-f]{16}_(in|out)_[0-9a-f]{16}( \{ \})?\n`)
+	got := Render(with)
+	if n := len(re.FindAllString(got, -1)); n != 6+11 {
+		t.Fatalf("found %d line counters and counting rules, want 6+11", n)
+	}
+	if got, want := re.ReplaceAllString(got, ""), Render(without); got != want {
+		t.Errorf("counting changed more than counting:\n%s", got)
 	}
 }
 
@@ -286,6 +323,11 @@ func TestParseState(t *testing.T) {
 	}
 	if d := Diff(Intended(sample()), st); d != "" {
 		t.Fatalf("listing differs from intent: %s", d)
+	}
+	for _, n := range counters(sample().Containers[0]) {
+		if v, ok := st.Counters[n]; !ok || v != 0 {
+			t.Errorf("counter %s reads %d, %v; want 0, true", n, v, ok)
+		}
 	}
 	changed := sample()
 	changed.Containers[0].Out.Any = changed.Containers[0].Out.Any[1:]

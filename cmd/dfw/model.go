@@ -535,9 +535,17 @@ func (w *world) ruleset() nft.Ruleset {
 			continue
 		}
 		env := rules.Env{Peers: peers, HostAddrs: w.hostAddrs, Gateways: c.gateways, DNS: c.dns}
+		count := func(es []rules.Entry, out bool) []nft.Counted {
+			var cs []nft.Counted
+			for _, l := range group(es) {
+				cs = append(cs, nft.Counted{Line: l.key(), Allow: rules.Resolve(l.entries, env, out)})
+			}
+			return cs
+		}
 		rs.Containers = append(rs.Containers, nft.Container{
 			ID: c.info.ID, Ports: c.ports,
 			In: rules.Resolve(c.in, env, false), Out: rules.Resolve(c.out, env, true),
+			CountIn: count(c.in, false), CountOut: count(c.out, true),
 		})
 	}
 	return rs

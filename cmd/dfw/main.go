@@ -265,31 +265,40 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 		fmt.Printf("warning: bridge %s, which Docker doesn't list, is blocked until every filtered network exists, since it may be one's\n", b)
 	}
 
-	// One line per peer, its column as wide as the longest in the output.
-	width := 0
+	// Only informative: a failed read must never stop dfw apply.
+	counts, err := counters()
+	if err != nil {
+		fmt.Printf("warning: can't read the packet counts: %v\n", err)
+	}
+	// One line per peer, its columns as wide as the longest in the output.
+	width, pwidth := 0, 0
+	if counts != nil {
+		width = len("dropped")
+	}
 	for _, c := range w.ctrs {
 		for _, es := range [][]rules.Entry{c.in, c.out} {
-			for _, e := range es {
-				peer, _ := peerPort(e)
-				width = max(width, len(peer))
+			for _, l := range group(es) {
+				width, pwidth = max(width, len(l.peer)), max(pwidth, len(l.ports))
 			}
 		}
 	}
-	show := func(dir string, es []rules.Entry) {
-		var peers []string
-		ports := map[string][]string{}
-		for _, e := range es {
-			peer, port := peerPort(e)
-			if _, ok := ports[peer]; !ok {
-				peers = append(peers, peer)
+	show := func(c *ctr, dir string, es []rules.Entry) {
+		label := dir // on the first row only
+		row := func(peer, ports, line string) {
+			count := ""
+			if n, ok := counts[nft.CounterName(c.info.ID, dir, line)]; ok {
+				count = strconv.FormatUint(n, 10)
+			} else if counts != nil {
+				count = "-" // not in the table: not applied, or no veth
 			}
-			if !slices.Contains(ports[peer], port) {
-				ports[peer] = append(ports[peer], port)
-			}
+			fmt.Println(strings.TrimRight(fmt.Sprintf("    %-6s %-*s  %-*s  %s", label, width, peer, pwidth, ports, count), " "))
+			label = ""
 		}
-		for _, peer := range peers {
-			fmt.Printf("    %-6s %-*s  %s\n", dir, width, peer, strings.Join(ports[peer], ", "))
-			dir = ""
+		for _, l := range group(es) {
+			row(l.peer, l.ports, l.key())
+		}
+		if counts != nil {
+			row("dropped", "", "")
 		}
 	}
 	// By name, as the rules name them; w.ctrs stays in ID order.
@@ -323,8 +332,8 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 				}
 				fmt.Println(line)
 			}
-			show("in", c.in)
-			show("out", c.out)
+			show(c, "in", c.in)
+			show(c, "out", c.out)
 			for _, e := range c.errors {
 				fmt.Printf("    ERROR   %s\n", e)
 			}
@@ -350,6 +359,50 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	}
 	fmt.Printf("\n%d containers, %d errors in the rules\n", len(w.ctrs), len(cfg.Errors))
 	return len(cfg.Errors), files, nil
+}
+
+// line is one line of dfw check: the entries with the same other end.
+type line struct {
+	peer, ports string
+	entries     []rules.Entry
+}
+
+// key identifies the line's counter in the table.
+func (l line) key() string { return l.peer + " " + l.ports }
+
+// group gathers entries into lines, in the order of their first entries.
+func group(es []rules.Entry) []line {
+	var out []line
+	var ports [][]string
+	for _, e := range es {
+		peer, port := peerPort(e)
+		i := slices.IndexFunc(out, func(l line) bool { return l.peer == peer })
+		if i < 0 {
+			i = len(out)
+			out, ports = append(out, line{peer: peer}), append(ports, nil)
+		}
+		out[i].entries = append(out[i].entries, e)
+		if !slices.Contains(ports[i], port) {
+			ports[i] = append(ports[i], port)
+		}
+	}
+	for i := range out {
+		out[i].ports = strings.Join(ports[i], ", ")
+	}
+	return out
+}
+
+// counters returns the packets each of the table's counters has seen, or nil
+// if there is no table.
+func counters() (map[string]uint64, error) {
+	st, err := nft.List(nil)
+	if errors.Is(err, nft.ErrNoTable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return st.Counters, nil
 }
 
 // peerPort splits an entry into the other end of the connection and the

@@ -17,7 +17,14 @@ mentions has no network access. Other networks are left alone. See
 .TP
 .BR check " [" \fIFILE\fP ]
 Show the errors in the rules, what each running container on the filtered
-networks would get, and their ports with no container behind them. With
+networks would get, and their ports with no container behind them. While
+dfw is enabled, each container's lines end with the connections they let
+start, and a
+.B dropped
+line with the packets that tried to start a connection no line allows; a
+line not in force shows
+.BR - .
+The counts start from zero each time the table is replaced. With
 .IR FILE ,
 read the rules from that file alone, to check it before installing it.
 Changes nothing. Exits 1 if the rules have errors.

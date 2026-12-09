@@ -196,9 +196,15 @@ command that opens the containers.
 
 - `journalctl -u dfw` shows errors (repeated on every reconcile while they
   last) and warnings (logged once).
+- `sudo dfw check` shows, while dfw is enabled, a packet count at the end of
+  each container's lines: the connections each line let start, and on the
+  `dropped` line, the packets that tried to start one no line allows. A line
+  shows `-` if it isn't in force (edited and not applied yet). The counts
+  start again from zero whenever dfw replaces the table: when rules are
+  applied, or a container on the filtered networks starts or stops.
 - `sudo nft list table bridge fw` shows the table. Each container has chains
-  `c<id>_out` and `c<id>_in`, whose last rule counts drops. The set
-  `open_bridges` lists the bridges dfw leaves alone.
+  `c<id>_out` and `c<id>_in`, and a named counter for each line and for its
+  drops. The set `open_bridges` lists the bridges dfw leaves alone.
 - dfw uses bit `0x40000000` of the conntrack mark for connections refused by
   a container's inbound rules. Don't use it for anything else.
 - If `dfw.service` stops, containers keep their rules, and new containers on

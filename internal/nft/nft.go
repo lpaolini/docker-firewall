@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os/exec"
@@ -62,6 +63,40 @@ type Container struct {
 	ID      string // full hex ID
 	Ports   []Port
 	In, Out rules.Allow
+	// Lines to count the new connections of, as dfw check shows them.
+	CountIn, CountOut []Counted
+}
+
+// Counted is one line of dfw check: its text, and what it allows.
+type Counted struct {
+	Line  string
+	Allow rules.Allow
+}
+
+// CounterName names the counter of one line of a container's chain dir ("in"
+// or "out"), or of the chain's drops when line is "". Only a hash of the line
+// goes into the table.
+func CounterName(id, dir, line string) string {
+	if line == "" {
+		return Key(id) + "_" + dir + "_drop"
+	}
+	h := sha256.Sum256([]byte(line))
+	return Key(id) + "_" + dir + "_" + hex.EncodeToString(h[:8])
+}
+
+// counters returns the names of a container's counters.
+func counters(c Container) []string {
+	var out []string
+	for _, d := range []struct {
+		dir   string
+		lines []Counted
+	}{{"out", c.CountOut}, {"in", c.CountIn}} {
+		for _, l := range d.lines {
+			out = append(out, CounterName(c.ID, d.dir, l.Line))
+		}
+		out = append(out, CounterName(c.ID, d.dir, ""))
+	}
+	return out
 }
 
 // Key is the container's prefix for chain and set names.
@@ -112,32 +147,72 @@ func sets(c Container) []set {
 		}
 	}
 	out := []set{mac, arp, ip4, ip6, nd, ndd}
-	for _, d := range []struct {
-		dir string
-		a   rules.Allow
-	}{{"o", c.Out}, {"i", c.In}} {
-		any4, any6 := rules.Split(d.a.Any)
-		s4 := set{name: k + "_" + d.dir + "4", typ: "ipv4_addr", interval: true, elems: strs(any4, "")}
-		s6 := set{name: k + "_" + d.dir + "6", typ: "ipv6_addr", interval: true, elems: strs(any6, "")}
-		p4 := set{name: k + "_" + d.dir + "4p", typ: "ipv4_addr . inet_proto . inet_service", interval: true}
-		p6 := set{name: k + "_" + d.dir + "6p", typ: "ipv6_addr . inet_proto . inet_service", interval: true}
-		keys := make([]rules.PortKey, 0, len(d.a.Ports))
-		for pk := range d.a.Ports {
-			keys = append(keys, pk)
+	out = append(out, allowSets(k+"_o", c.Out)...)
+	return append(out, allowSets(k+"_i", c.In)...)
+}
+
+// allowSets returns the sets that hold an allow-list, named prefix and a
+// suffix, in the order of allowMatch.
+func allowSets(prefix string, a rules.Allow) []set {
+	any4, any6 := rules.Split(a.Any)
+	icmp4, icmp6 := rules.Split(a.ICMP)
+	const port = " . inet_proto . inet_service"
+	ss := []set{
+		{name: prefix + "4", typ: "ipv4_addr", elems: strs(any4, "")},
+		{name: prefix + "4p", typ: "ipv4_addr" + port},
+		{name: prefix + "6", typ: "ipv6_addr", elems: strs(any6, "")},
+		{name: prefix + "6p", typ: "ipv6_addr" + port},
+		{name: prefix + "4i", typ: "ipv4_addr", elems: strs(icmp4, "")},
+		{name: prefix + "6i", typ: "ipv6_addr", elems: strs(icmp6, "")},
+	}
+	keys := slices.Collect(maps.Keys(a.Ports))
+	slices.SortFunc(keys, func(a, b rules.PortKey) int {
+		return int(a.Proto)<<16 + int(a.Port) - int(b.Proto)<<16 - int(b.Port)
+	})
+	for _, pk := range keys {
+		v4, v6 := rules.Split(a.Ports[pk])
+		suffix := " . " + rules.ProtoName(pk.Proto) + " . " + strconv.Itoa(int(pk.Port))
+		ss[1].elems = append(ss[1].elems, strs(v4, suffix)...)
+		ss[3].elems = append(ss[3].elems, strs(v6, suffix)...)
+	}
+	for i := range ss {
+		ss[i].interval = true
+	}
+	return ss
+}
+
+// allowMatch matches a new connection against each of allowSets' sets: the
+// first verb is the address field (daddr out, saddr in), the second the set.
+// The :icmp sets allow pings: ICMP errors about a connection pass as related
+// to it, so an echo request is the only ICMP message they need to start.
+var allowMatch = []string{
+	"ip %s %s",
+	"ip %s . meta l4proto . th dport %s",
+	"ip6 %s %s",
+	"ip6 %s . meta l4proto . th dport %s",
+	"icmp type echo-request ip %s %s",
+	"icmpv6 type echo-request ip6 %s %s",
+}
+
+// allowRules returns the rules of c's chain dir for new connections: one
+// counting rule per kind of address in each counted line, then the accepts.
+// Resolve keeps a line's kinds disjoint, so a line counts a packet once.
+func allowRules(c Container, dir string) []string {
+	field, a, lines := "daddr", c.Out, c.CountOut
+	if dir == "in" {
+		field, a, lines = "saddr", c.In, c.CountIn
+	}
+	var out []string
+	for _, l := range lines {
+		for i, s := range allowSets("", l.Allow) {
+			if len(s.elems) > 0 {
+				out = append(out, fmt.Sprintf(allowMatch[i], field, "{ "+strings.Join(s.elems, ", ")+" }")+
+					" counter name "+CounterName(c.ID, dir, l.Line))
+			}
 		}
-		slices.SortFunc(keys, func(a, b rules.PortKey) int {
-			return int(a.Proto)<<16 + int(a.Port) - int(b.Proto)<<16 - int(b.Port)
-		})
-		for _, pk := range keys {
-			v4, v6 := rules.Split(d.a.Ports[pk])
-			suffix := " . " + rules.ProtoName(pk.Proto) + " . " + strconv.Itoa(int(pk.Port))
-			p4.elems = append(p4.elems, strs(v4, suffix)...)
-			p6.elems = append(p6.elems, strs(v6, suffix)...)
-		}
-		icmp4, icmp6 := rules.Split(d.a.ICMP)
-		i4 := set{name: k + "_" + d.dir + "4i", typ: "ipv4_addr", interval: true, elems: strs(icmp4, "")}
-		i6 := set{name: k + "_" + d.dir + "6i", typ: "ipv6_addr", interval: true, elems: strs(icmp6, "")}
-		out = append(out, s4, p4, s6, p6, i4, i6)
+	}
+	for i, s := range allowSets(Key(c.ID)+"_"+dir[:1], a) {
+		out = append(out, fmt.Sprintf(allowMatch[i], field, "@"+s.name)+" accept")
 	}
 	return out
 }
@@ -150,9 +225,7 @@ func strs(rs []rules.Range, suffix string) []string {
 	return out
 }
 
-// chains returns a container's two chains (docs/how-it-works.md). The
-// :icmp sets allow pings: ICMP errors about a connection pass as related to
-// it, so an echo request is the only ICMP message they need to start.
+// chains returns a container's two chains (docs/how-it-works.md).
 func chains(c Container) (out, in []string) {
 	k := Key(c.ID)
 	// ARP and neighbour discovery pass without rules, so they are held to
@@ -170,14 +243,8 @@ func chains(c Container) (out, in []string) {
 		"ct mark & " + Denied + " != 0 drop",
 		"ct state established,related accept",
 		"ct state != new drop",
-		"ip daddr @" + k + "_o4 accept",
-		"ip daddr . meta l4proto . th dport @" + k + "_o4p accept",
-		"ip6 daddr @" + k + "_o6 accept",
-		"ip6 daddr . meta l4proto . th dport @" + k + "_o6p accept",
-		"icmp type echo-request ip daddr @" + k + "_o4i accept",
-		"icmpv6 type echo-request ip6 daddr @" + k + "_o6i accept",
-		"counter drop",
 	}
+	out = append(append(out, allowRules(c, "out")...), "counter name "+CounterName(c.ID, "out", "")+" drop")
 	in = []string{
 		"ether type != { arp, ip, ip6 } drop",
 		"ether type arp accept",
@@ -188,14 +255,8 @@ func chains(c Container) (out, in []string) {
 		"ct mark & " + Denied + " != 0 drop",
 		"ct state established,related accept",
 		"ct state != new drop",
-		"ip saddr @" + k + "_i4 accept",
-		"ip saddr . meta l4proto . th dport @" + k + "_i4p accept",
-		"ip6 saddr @" + k + "_i6 accept",
-		"ip6 saddr . meta l4proto . th dport @" + k + "_i6p accept",
-		"icmp type echo-request ip saddr @" + k + "_i4i accept",
-		"icmpv6 type echo-request ip6 saddr @" + k + "_i6i accept",
-		"ct mark set ct mark | " + Denied + " counter drop",
 	}
+	in = append(append(in, allowRules(c, "in")...), "ct mark set ct mark | "+Denied+" counter name "+CounterName(c.ID, "in", "")+" drop")
 	return out, in
 }
 
@@ -310,6 +371,9 @@ func Render(t Ruleset) string {
 	}
 	w("\t}\n")
 	for _, c := range t.Containers {
+		for _, n := range counters(c) {
+			w("\tcounter %s { }\n", n)
+		}
 		for _, s := range sets(c) {
 			writeSet(&b, s)
 		}
@@ -407,9 +471,10 @@ func Missing() ([]Module, error) {
 
 // State is the table as the kernel holds it.
 type State struct {
-	Chains map[string]Chain
-	Sets   map[string][]string // sets and maps: canonical elements, sorted
-	Rules  string              // fingerprint of every rule, ignoring counters
+	Chains   map[string]Chain
+	Sets     map[string][]string // sets and maps: canonical elements, sorted
+	Rules    string              // fingerprint of every rule, ignoring counters
+	Counters map[string]uint64   // named counters: packets
 }
 
 // Chain is one chain's properties.
@@ -437,7 +502,7 @@ func parseState(js []byte, ifnames map[string]int) (*State, error) {
 	if err := json.Unmarshal(js, &doc); err != nil {
 		return nil, fmt.Errorf("parse nft json: %w", err)
 	}
-	st := &State{Chains: map[string]Chain{}, Sets: map[string][]string{}}
+	st := &State{Chains: map[string]Chain{}, Sets: map[string][]string{}, Counters: map[string]uint64{}}
 	h := sha256.New()
 	for _, obj := range doc.Nftables {
 		switch {
@@ -487,6 +552,15 @@ func parseState(js []byte, ifnames map[string]int) (*State, error) {
 			}
 			slices.Sort(els)
 			st.Sets[s.Name] = els
+		case obj["counter"] != nil:
+			var c struct {
+				Name    string
+				Packets uint64
+			}
+			if err := json.Unmarshal(obj["counter"], &c); err != nil {
+				return nil, err
+			}
+			st.Counters[c.Name] = c.Packets
 		}
 	}
 	st.Rules = hex.EncodeToString(h.Sum(nil))

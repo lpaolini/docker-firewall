@@ -509,7 +509,9 @@ ip link add dfwlan0 type veth peer name eth0 netns dfwlan
 # not at the 30 s reconcile.
 # No pipe: grep -q would stop reading the table early, and with pipefail
 # nft's SIGPIPE turns a match into a failure.
-hole() { [[ $(nft list table bridge fw) == *198.51.100.2-* ]]; }
+# b's set, not the table: the counting rules hold the same ranges, but don't
+# allow anything.
+hole() { [[ $(nft list set bridge fw "$(key $B)_o4") == *198.51.100.2-* ]]; }
 hole && bad "internet has a hole at 198.51.100.1 before the host has it"
 ip addr add 198.51.100.1/30 dev dfwlan0 && ip link set dfwlan0 up
 for _ in 1 2 3 4; do sleep 0.5; hole && break; done
