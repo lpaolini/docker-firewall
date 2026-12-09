@@ -62,9 +62,10 @@ activation, Docker never runs without the table. It has its own 60-second
 timeout and leaves an intact table untouched, so containers keep their rules
 when Docker restarts. Nothing removes the table except `dfw disable`.
 
-The other commands are `dfw check [FILE]` (read-only review), `dfw enable`,
-`dfw apply`, `dfw disable`, `dfw active` (used by the package's `prerm`) and
-`dfw version`.
+The other commands are `dfw check [FILE]` (read-only review),
+`dfw diff [FILE]` (what `dfw apply` would change), `dfw stats` (connection
+counts), `dfw enable`, `dfw apply`, `dfw disable`, `dfw active` (used by the
+package's `prerm`) and `dfw version`.
 
 ## The base table
 
@@ -170,7 +171,7 @@ MACs.
 3. Drop connections marked as refused (below).
 4. Accept `ct state established,related`; drop anything else that isn't
    `new`.
-5. Count new connections against each line `dfw check` shows, without a
+5. Count new connections against each line `dfw stats` shows, without a
    verdict, then accept those matching the outbound allow sets.
 6. Count and drop.
 
@@ -186,15 +187,14 @@ protocol, address · protocol · port for port rules, and addresses for
 passes as `related` to it, so a ping is the only ICMP message a rule needs to
 start. Container names are resolved through the Docker API, never DNS.
 
-Each line `dfw check` shows (one peer, with its ports) has a named counter,
+Each line `dfw stats` shows (one peer and port) has a named counter,
 `c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's
 text, and is counted by rules with the line's own addresses inline, placed
 before the accepts so that they see every new connection. A connection that
 matches overlapping lines counts on each. The drop rules count into
-`c<id>_out_drop` and `c<id>_in_drop`. `dfw check` reads them from the table
-and finds a line's counter by the same hash, so an edited line shows `-`
-until it is applied. Since every change replaces the whole table, the counts
-start again from zero.
+`c<id>_out_drop` and `c<id>_in_drop`. `dfw stats` reads them from the table
+and finds a line's counter by the same hash. Since every change replaces the
+whole table, the counts start again from zero.
 
 **Refused connections:** routed traffic to a published port is confirmed by
 conntrack before the bridge drops it, so a compromised container could

@@ -3,7 +3,7 @@
 dfw \- firewall for the containers on chosen Docker networks
 .SH SYNOPSIS
 .B dfw
-.RB { check " [" \fIFILE\fP "] | " diff " [" \fIFILE\fP "] | " apply | enable | disable | version }
+.RB { check " [" \fIFILE\fP "] | " diff " [" \fIFILE\fP "] | " stats | apply | enable | disable | version }
 .SH DESCRIPTION
 .B dfw
 filters the traffic of the containers on the Docker bridge networks named in
@@ -17,14 +17,7 @@ mentions has no network access. Other networks are left alone. See
 .TP
 .BR check " [" \fIFILE\fP ]
 Show the errors in the rules, what each running container on the filtered
-networks would get, and their ports with no container behind them. While
-dfw is enabled, each container's lines end with the connections they let
-start, and a
-.B dropped
-line with the attempts no line allows, where a retry may count again; a line not in
-force shows
-.BR - .
-The counts start from zero each time the table is replaced. With
+networks would get, and their ports with no container behind them. With
 .IR FILE ,
 read the rules from that file alone, to check it before installing it.
 Changes nothing. Exits 1 if the rules have errors.
@@ -37,6 +30,17 @@ connections the edited rules (or
 .I FILE
 alone) add to or remove from the rules last applied. Changes nothing. Exits
 1 if the rules have errors or dfw is not enabled.
+.TP
+.B stats
+For each running container on the filtered networks, show each peer and
+port the rules in force allow, with the connections it let start, and a
+.B dropped
+line with the attempts none allows, where a retry may count again. A line
+whose container dfw hasn't opened yet shows
+.BR - .
+The counts start from zero each time the table is replaced: when rules are
+applied, or a container on the filtered networks starts or stops. Changes
+nothing. Exits 1 if dfw is not enabled.
 .TP
 .B apply
 Apply the edited rules to the running dfw and wait, up to 30 seconds, until

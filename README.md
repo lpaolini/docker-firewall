@@ -196,26 +196,27 @@ command that opens the containers.
 
 - `journalctl -u dfw` shows errors (repeated on every reconcile while they
   last) and warnings (logged once).
-- `sudo dfw check` shows, while dfw is enabled, a connection count at the
-  end of each container's lines: the connections each line let start. The
-  `dropped` line counts the attempts no line allows; a client that retries
-  may count once per try.
+- `sudo dfw stats` shows, for each container, each peer and port the rules
+  in force allow, with the connections it let start, and on the `dropped`
+  lines, the attempts none allows (a client that retries may count once per
+  try):
 
   ```
+  network web (bridge br-1a2b3c4d5e6f)
+
     [api-gateway]
-      port   veth3f2a1c0  02:42:0a:c9:01:04  10.201.1.4
       in     [reverse-proxy]  3000/tcp  1532
-             dropped                    17
-      out    [database]       5432/tcp  88
-             dropped                    0
+             dropped                      17
+      out    [database]       5432/tcp    88
+             10.10.20.20      8443/tcp     3
+             dropped                       0
   ```
 
-  A line shows `-` if it isn't in force (edited and not applied yet). The
-  counts start again from zero whenever dfw replaces the table: when rules
-  are applied, or a container on the filtered networks starts or stops.
+  The counts start again from zero whenever dfw replaces the table: when
+  rules are applied, or a container on the filtered networks starts or stops.
 - `sudo nft list table bridge fw` shows the table. Each container has chains
-  `c<id>_out` and `c<id>_in`, and a named counter for each line and for its
-  drops. The set `open_bridges` lists the bridges dfw leaves alone.
+  `c<id>_out` and `c<id>_in`, and a named counter for each line of
+  `dfw stats`. The set `open_bridges` lists the bridges dfw leaves alone.
 - dfw uses bit `0x40000000` of the conntrack mark for connections refused by
   a container's inbound rules. Don't use it for anything else.
 - If `dfw.service` stops, containers keep their rules, and new containers on

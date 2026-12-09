@@ -139,25 +139,27 @@ func diff(was, now *world) string {
 	return strings.TrimPrefix(b.String(), "\n")
 }
 
-// lines returns the entries of es not in except, each once, as check shows
-// them: by the other end and the port.
+// lines returns the entries of es not in except, each once: by the other
+// end and the port, as diff and stats show them.
 func lines(except, es []rules.Entry) []rules.Entry {
-	key := func(e rules.Entry) string {
-		peer, port := peerPort(e)
-		return peer + " " + port
-	}
 	skip := map[string]bool{}
 	for _, e := range except {
-		skip[key(e)] = true
+		skip[lineKey(e)] = true
 	}
 	var out []rules.Entry
 	for _, e := range es {
-		if k := key(e); !skip[k] {
+		if k := lineKey(e); !skip[k] {
 			skip[k] = true
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// lineKey identifies an entry's line, and its counter in the table.
+func lineKey(e rules.Entry) string {
+	peer, port := peerPort(e)
+	return peer + " " + port
 }
 
 // onAny reports whether c is on any of the networks.

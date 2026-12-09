@@ -106,3 +106,47 @@ allow [late] -> internet
 		t.Errorf("a container started meanwhile: %q", got)
 	}
 }
+
+// TestShow checks the container listing of dfw check (rows by peer) and dfw
+// stats (rows by peer and port, with counts and drops).
+func TestShow(t *testing.T) {
+	w := testWorld("network web\nallow [proxy] -> [api]:3000/tcp, [api]:icmp, internet:443/tcp\n",
+		"proxy@web@10.0.0.2", "api@web@10.0.0.3")
+	w.bridges = map[string]string{"web": "br-web"}
+	for _, c := range w.ctrs {
+		c.ports = nil
+	}
+	if got, want := w.show(nil), `network web (bridge br-web)
+
+  [api]
+    in     [proxy]   3000/tcp, icmp
+
+  [proxy]
+    out    [api]     3000/tcp, icmp
+           internet  443/tcp
+`; got != want {
+		t.Errorf("check:\n%s\nwant:\n%s", got, want)
+	}
+	api, proxy := w.ctrs[1].info.ID, w.ctrs[0].info.ID
+	counts := map[string]uint64{
+		nft.CounterName(api, "in", "[proxy] 3000/tcp"): 1532, nft.CounterName(api, "in", ""): 7,
+		nft.CounterName(proxy, "out", "internet 443/tcp"): 12, nft.CounterName(proxy, "out", ""): 0,
+	}
+	if got, want := w.show(counts), `network web (bridge br-web)
+
+  [api]
+    in     [proxy]   3000/tcp  1532
+           [proxy]   icmp         -
+           dropped                7
+    out    dropped                -
+
+  [proxy]
+    in     dropped                -
+    out    [api]     3000/tcp     -
+           [api]     icmp         -
+           internet  443/tcp     12
+           dropped                0
+`; got != want {
+		t.Errorf("stats:\n%s\nwant:\n%s", got, want)
+	}
+}

@@ -537,8 +537,8 @@ func (w *world) ruleset() nft.Ruleset {
 		env := rules.Env{Peers: peers, HostAddrs: w.hostAddrs, Gateways: c.gateways, DNS: c.dns}
 		count := func(es []rules.Entry, out bool) []nft.Counted {
 			var cs []nft.Counted
-			for _, l := range group(es) {
-				cs = append(cs, nft.Counted{Line: l.key(), Allow: rules.Resolve(l.entries, env, out)})
+			for _, e := range lines(nil, es) {
+				cs = append(cs, nft.Counted{Line: lineKey(e), Allow: rules.Resolve([]rules.Entry{e}, env, out)})
 			}
 			return cs
 		}
