@@ -205,11 +205,11 @@ command that opens the containers.
   network web (bridge br-1a2b3c4d5e6f)
 
     [api-gateway]
-      in     [reverse-proxy]  3000/tcp  1532
-             dropped                      17
-      out    [database]       5432/tcp    88
-             10.10.20.20      8443/tcp     3
-             dropped                       0
+      in     [reverse-proxy]    3000/tcp    1532
+             dropped                          17
+      out    [database]         5432/tcp      88
+             10.10.20.20        8443/tcp       3
+             dropped                           0
   ```
 
   The counts start again from zero whenever dfw replaces the table: when

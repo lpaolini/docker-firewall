@@ -400,7 +400,7 @@ func (w *world) show(counts map[string]uint64) string {
 				}
 			}
 			for _, r := range rows[c] {
-				p("%s\n", strings.TrimRight(fmt.Sprintf("    %-6s %-*s  %-*s  %*s", r.dir, wp, r.peer, wo, r.ports, wc, r.count), " "))
+				p("%s\n", strings.TrimRight(fmt.Sprintf("    %-6s %-*s    %-*s    %*s", r.dir, wp, r.peer, wo, r.ports, wc, r.count), " "))
 			}
 			if counts == nil {
 				for _, e := range c.errors {

@@ -119,11 +119,11 @@ func TestShow(t *testing.T) {
 	if got, want := w.show(nil), `network web (bridge br-web)
 
   [api]
-    in     [proxy]   3000/tcp, icmp
+    in     [proxy]     3000/tcp, icmp
 
   [proxy]
-    out    [api]     3000/tcp, icmp
-           internet  443/tcp
+    out    [api]       3000/tcp, icmp
+           internet    443/tcp
 `; got != want {
 		t.Errorf("check:\n%s\nwant:\n%s", got, want)
 	}
@@ -135,17 +135,17 @@ func TestShow(t *testing.T) {
 	if got, want := w.show(counts), `network web (bridge br-web)
 
   [api]
-    in     [proxy]   3000/tcp  1532
-           [proxy]   icmp         -
-           dropped                7
-    out    dropped                -
+    in     [proxy]     3000/tcp    1532
+           [proxy]     icmp           -
+           dropped                    7
+    out    dropped                    -
 
   [proxy]
-    in     dropped                -
-    out    [api]     3000/tcp     -
-           [api]     icmp         -
-           internet  443/tcp     12
-           dropped                0
+    in     dropped                    -
+    out    [api]       3000/tcp       -
+           [api]       icmp           -
+           internet    443/tcp       12
+           dropped                    0
 `; got != want {
 		t.Errorf("stats:\n%s\nwant:\n%s", got, want)
 	}
