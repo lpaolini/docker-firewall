@@ -333,10 +333,17 @@ func TestLostSince(t *testing.T) {
 		{c("1.1.1.1", "2.2.2.2"), false},
 		{c("1.1.1.1", "2.2.2.2", "3.3.3.3"), false},
 		{c("1.1.1.1"), true},
+		{c(), true}, // an empty set is left out of the table
 	} {
 		if lostSince(prev, tc.c) != tc.lost {
 			t.Errorf("out %v: lost = %v, want %v", tc.c.Out.Any, !tc.lost, tc.lost)
 		}
+	}
+	// The sets of a container's identity, which earlier versions kept per
+	// container, are not rules it can lose.
+	prev.Sets[nft.Key(c().ID)+"_mac"] = []string{"11 . 02:42:0a:c9:fa:02"}
+	if lostSince(prev, c("1.1.1.1", "2.2.2.2")) {
+		t.Errorf("a set of an earlier version's table counts as lost")
 	}
 	other := c()
 	other.ID = "fedcba9876543210fedcba9876543210"

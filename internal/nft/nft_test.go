@@ -219,11 +219,26 @@ func TestLinkLocal(t *testing.T) {
 // TPID as the ether type, so the first rule's ethertype allow-list drops
 // tagged and other non-IP frames (verified against nft 1.1.3 in the bridge
 // family). If these rules are ever reordered, a crafted frame could escape.
+//
+// A container's chains start by jumping to the guard chains, which hold the
+// checks that don't depend on its rules; the guards return only new
+// connections from (or to) the port's own addresses.
 func TestChainOrder(t *testing.T) {
 	out, in := chains(sample().Containers[0])
+	if out[0] != "jump "+guardOut || in[0] != "jump "+guardIn {
+		t.Fatalf("a container's chains don't start with the jump to their guard:\nout[0]=%q\nin[0]=%q", out[0], in[0])
+	}
+	for _, ch := range [][]string{out[1:], in[1:]} {
+		for _, r := range ch {
+			if strings.Contains(r, "jump") || strings.Contains(r, "goto") || strings.Contains(r, "return") {
+				t.Errorf("a container's chain leaves it again after the guard: %q", r)
+			}
+		}
+	}
+	gout, gin := guards[guardOut], guards[guardIn]
 	const ethDrop = "ether type != { arp, ip, ip6 } drop"
-	if out[0] != ethDrop || in[0] != ethDrop {
-		t.Fatalf("ethertype allow-list is not the first rule of both chains:\nout[0]=%q\nin[0]=%q", out[0], in[0])
+	if gout[0] != ethDrop || gin[0] != ethDrop {
+		t.Fatalf("ethertype allow-list is not the first rule of both guards:\nout[0]=%q\nin[0]=%q", gout[0], gin[0])
 	}
 	// index reports the index of the first rule containing want, or -1.
 	index := func(rules []string, want string) int {
@@ -242,45 +257,44 @@ func TestChainOrder(t *testing.T) {
 		}
 		return len(rules)
 	}
-	// The out chain pins the source MAC before anything is accepted, so a
+	// The out guard pins the source MAC before anything is accepted, so a
 	// spoofed sender can't use even the ARP or ND accepts.
-	if i := index(out, "ether saddr != @"); i < 0 || i >= firstAccept(out) {
-		t.Errorf("out chain does not pin the source MAC (rule %d) before its first accept (rule %d)", i, firstAccept(out))
+	if i := index(gout, "ether saddr != @"); i < 0 || i >= firstAccept(gout) {
+		t.Errorf("out guard does not pin the source MAC (rule %d) before its first accept (rule %d)", i, firstAccept(gout))
 	}
-	// The source-address pins must precede the rules that accept an IP packet
-	// by its destination, so a container can't source traffic as a peer. The
-	// destination accepts start the rule (the earlier ND accepts match
-	// "iif . ip6 daddr" and are gated by their own source set instead).
-	firstDstAccept := len(out)
-	for i, r := range out {
-		if strings.HasPrefix(r, "ip daddr") || strings.HasPrefix(r, "ip6 daddr") ||
-			strings.HasPrefix(r, "icmp type echo-request") || strings.HasPrefix(r, "icmpv6 type echo-request") {
-			firstDstAccept = i
-			break
+	// The source-address pins must precede every rule that accepts an IP
+	// packet by its destination, so a container can't source traffic as a
+	// peer. All of those are in the container's chain, after the guard; the
+	// guard's own ND accepts match "iif . ip6 daddr" and are gated by their
+	// own source set instead.
+	for _, pin := range []string{"ip saddr != @", "ip6 saddr != @"} {
+		if pi := index(gout, pin); pi < 0 {
+			t.Errorf("out guard lacks the %q pin", pin)
 		}
 	}
-	for _, pin := range []string{"ip saddr != @", "ip6 saddr != @"} {
-		if pi := index(out, pin); pi < 0 || pi > firstDstAccept {
-			t.Errorf("out chain's %q pin (rule %d) does not precede the first destination accept (rule %d)", pin, pi, firstDstAccept)
+	for i, r := range gout {
+		if strings.HasSuffix(r, " accept") && !strings.Contains(r, "ct state established,related") &&
+			!strings.Contains(r, "@port_arp") && !strings.Contains(r, "@port_nd ") {
+			t.Errorf("out guard accepts by something other than its own identity (rule %d): %q", i, r)
 		}
 	}
 	// Counting rules only count: they must never decide a packet's fate.
-	for _, r := range append(slices.Clone(out[:len(out)-1]), in[:len(in)-1]...) {
+	for _, r := range append(slices.Clone(out[1:len(out)-1]), in[1:len(in)-1]...) {
 		if strings.Contains(r, "counter") && (strings.HasSuffix(r, " accept") || strings.HasSuffix(r, " drop")) {
 			t.Errorf("counting rule has a verdict: %q", r)
 		}
 	}
 	// A connection refused earlier (its mark set) must be dropped before the
-	// established/related accept, in both directions.
-	for _, name := range []string{"out", "in"} {
-		ch := out
-		if name == "in" {
-			ch = in
-		}
+	// established/related accept, in both directions, and only new
+	// connections may return from a guard to be judged by the rules.
+	for name, ch := range map[string][]string{"out": gout, "in": gin} {
 		mark := index(ch, "ct mark & "+Denied+" != 0 drop")
 		est := index(ch, "ct state established,related accept")
 		if mark < 0 || est < 0 || mark > est {
-			t.Errorf("%s chain: refused-mark drop (rule %d) must precede the established accept (rule %d)", name, mark, est)
+			t.Errorf("%s guard: refused-mark drop (rule %d) must precede the established accept (rule %d)", name, mark, est)
+		}
+		if ch[len(ch)-1] != "ct state != new drop" {
+			t.Errorf("%s guard: its last rule is %q, want the drop of all but new connections", name, ch[len(ch)-1])
 		}
 	}
 }
@@ -295,8 +309,8 @@ func TestCountingOnly(t *testing.T) {
 	}
 	re := regexp.MustCompile(`(?m)^\t(\t.* counter name |counter )c[0-9a-f]{16}_(in|out)_[0-9a-f]{16}( \{ \})?\n`)
 	got := Render(with)
-	if n := len(re.FindAllString(got, -1)); n != 6+11 {
-		t.Fatalf("found %d line counters and counting rules, want 6+11", n)
+	if n := len(re.FindAllString(got, -1)); n != 6+15 {
+		t.Fatalf("found %d line counters and counting rules, want 6+15", n)
 	}
 	if got, want := re.ReplaceAllString(got, ""), Render(without); got != want {
 		t.Errorf("counting changed more than counting:\n%s", got)

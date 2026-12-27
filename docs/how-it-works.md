@@ -80,6 +80,9 @@ table bridge fw {
   set open_bridges { type ifname }          # bridges dfw leaves alone
   set peers4 { type ipv4_addr; flags interval; }  # filtered containers'
   set peers6 { type ipv6_addr; flags interval; }  # addresses
+  set port_mac { type iface_index . ether_addr }  # each filtered port's
+  set port_ip4 { type iface_index . ipv4_addr }   # identity (and port_arp,
+  set port_ip6 { type iface_index . ipv6_addr }   # port_nd, port_ndd)
   map out_by_port { type iface_index : verdict }
   map in_by_port  { type iface_index : verdict }
 
@@ -98,6 +101,8 @@ table bridge fw {
     oifname "veth*" ip saddr @peers4 counter drop
     oifname "veth*" ip6 saddr @peers6 counter drop
   }
+  chain guard_out { ... }  # checks every container's chains start with
+  chain guard_in { ... }   # (Per-container chains)
 }
 ```
 
@@ -154,7 +159,16 @@ each veth by the MAC Docker gave the container on that network, and takes it
 only if it is on that network's bridge, since the container may change its
 MACs.
 
-`c<id>_out`, in order:
+Each chain first jumps to a guard chain that all containers share,
+`guard_out` or `guard_in`. A guard holds the checks that don't depend on the
+rules, against the sets `port_mac`, `port_arp`, `port_ip4`, `port_ip6`,
+`port_nd` and `port_ndd`, which hold every filtered port's MAC and
+addresses keyed by its interface index, so a frame only ever matches the
+identity of the port it uses. A guard accepts or drops every frame except
+new connections of the port's own addresses, which return to the
+container's chain to meet its rules.
+
+`guard_out` and then `c<id>_out`, in order:
 
 1. Drop anything but ARP, IPv4 and IPv6, and frames whose source MAC, IP or
    ARP sender isn't the container's own on that port. The ethertype check is
@@ -175,26 +189,39 @@ MACs.
    verdict, then accept those matching the outbound allow sets.
 6. Count and drop.
 
-`c<id>_in` is the same without the source checks (it accepts any ARP and any
-neighbour discovery with hop limit 255), plus a drop for IP frames
-not addressed to the container, so frames the bridge floods to every port
-can't reach the wrong container as "established". Its last rule marks the
-connection as refused, then drops it.
+`guard_in` and `c<id>_in` are the same without the source checks (they
+accept any ARP and any neighbour discovery with hop limit 255), plus a drop
+for IP frames not addressed to the container, so frames the bridge floods to
+every port can't reach the wrong container as "established". The last rule of
+`c<id>_in` marks the connection as refused, then drops it.
 
 Allow sets are per container and per family: addresses and ranges for any
 protocol, address · protocol · port for port rules, and addresses for
 `:icmp`, which accept only echo requests: an ICMP error about a connection
 passes as `related` to it, so a ping is the only ICMP message a rule needs to
-start. Container names are resolved through the Docker API, never DNS.
+start. An empty set is left out, with its rule. Container names are resolved
+through the Docker API, never DNS.
 
 Each line `dfw stats` shows (one peer and port) has a named counter,
 `c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's
 text, and is counted by rules with the line's own addresses inline, placed
-before the accepts so that they see every new connection. A connection that
+before the accepts so that they see every new connection: one rule per
+address (with its protocol and port), or, past four, one per kind, protocol
+and port with the addresses in an anonymous set. A connection that
 matches overlapping lines counts on each. The drop rules count into
 `c<id>_out_drop` and `c<id>_in_drop`. `dfw stats` reads them from the table
 and finds a line's counter by the same hash. Since every change replaces the
 whole table, the counts start again from zero.
+
+**Load cost:** every change replaces the whole table, and while the kernel
+loads it, it holds nftables' commit lock, which Docker's own `iptables` calls
+for each container it starts or stops wait for. The kernel spends far more on
+a set than on a rule (an anonymous set costs it a pass over the whole
+transaction and over the table's other sets, and a set of ranges paired with
+ports splits every range into prefixes), so the table keeps its sets few:
+identity sets shared by every port, guards shared by every container, no
+empty sets, and counting rules without sets where they can. With 100
+containers and 700 rules, loading takes about half a second.
 
 **Refused connections:** routed traffic to a published port is confirmed by
 conntrack before the bridge drops it, so a compromised container could

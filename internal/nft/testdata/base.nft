@@ -12,6 +12,25 @@ table bridge fw {
 		type ipv6_addr
 		flags interval
 	}
+	set port_mac {
+		type iface_index . ether_addr
+	}
+	set port_arp {
+		type iface_index . ether_addr . ipv4_addr
+	}
+	set port_ip4 {
+		type iface_index . ipv4_addr
+	}
+	set port_ip6 {
+		type iface_index . ipv6_addr
+	}
+	set port_nd {
+		type iface_index . ipv6_addr
+	}
+	set port_ndd {
+		type iface_index . ipv6_addr
+		flags interval
+	}
 	map out_by_port {
 		type iface_index : verdict
 	}
@@ -27,6 +46,29 @@ table bridge fw {
 		type filter hook postrouting priority -150; policy accept;
 		oif vmap @in_by_port
 		oifname "veth*" meta obrname != @open_bridges counter drop
+	}
+	chain guard_out {
+		ether type != { arp, ip, ip6 } drop
+		iif . ether saddr != @port_mac drop
+		ether type arp meta length <= 46 iif . arp saddr ether . arp saddr ip @port_arp accept
+		ether type arp drop
+		icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @port_nd iif . ip6 daddr @port_ndd accept
+		icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @port_nd iif . icmpv6 taddr @port_nd iif . ip6 daddr @port_ndd accept
+		ether type ip iif . ip saddr != @port_ip4 drop
+		ether type ip6 iif . ip6 saddr != @port_ip6 drop
+		ct mark & 0x40000000 != 0 drop
+		ct state established,related accept
+		ct state != new drop
+	}
+	chain guard_in {
+		ether type != { arp, ip, ip6 } drop
+		ether type arp accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+		ether type ip oif . ip daddr != @port_ip4 drop
+		ether type ip6 oif . ip6 daddr != @port_ip6 drop
+		ct mark & 0x40000000 != 0 drop
+		ct state established,related accept
+		ct state != new drop
 	}
 	chain from_host {
 		type filter hook output priority -150; policy accept;

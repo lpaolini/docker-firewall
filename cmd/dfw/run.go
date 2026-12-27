@@ -351,17 +351,15 @@ func (r *runner) reconcile() (retry bool) {
 	return retry || r.busy()
 }
 
-// lostSince reports whether c's sets in the table prev lack anything they
-// held there. An element is a whole range, so a range merely widened counts
-// as lost too, which only cuts more than needed.
+// lostSince reports whether c's allow sets in the table prev lack anything
+// they held there. An element is a whole range, so a range merely widened
+// counts as lost too, which only cuts more than needed. A set that is empty
+// now is left out of the table, so it is looked for in prev by name.
 func lostSince(prev *nft.State, c nft.Container) bool {
-	k := nft.Key(c.ID) + "_"
-	for name, els := range nft.Intended(nft.Ruleset{Containers: []nft.Container{c}}).Sets {
-		if !strings.HasPrefix(name, k) {
-			continue
-		}
+	now := nft.Intended(nft.Ruleset{Containers: []nft.Container{c}}).Sets
+	for _, name := range nft.AllowSetNames(c.ID) {
 		for _, e := range prev.Sets[name] {
-			if !slices.Contains(els, e) {
+			if !slices.Contains(now[name], e) {
 				return true
 			}
 		}
