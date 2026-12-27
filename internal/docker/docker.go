@@ -26,7 +26,8 @@ func New(path string) *Client {
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},
-		MaxIdleConns: 4,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 8, // as many as dfw's concurrent requests
 	}
 	return &Client{
 		hc:     &http.Client{Transport: tr, Timeout: 15 * time.Second},

@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"dfw/internal/docker"
 	"dfw/internal/netlink"
@@ -51,6 +52,9 @@ type world struct {
 	problems  []string             // containers or networks that couldn't be handled
 }
 
+// inspectors is how many containers gather reads at once.
+const inspectors = 8
+
 // gather reads Docker and the kernel. It fails only if they can't be read.
 // prev holds the containers as last read, by ID: a running container Docker
 // can't answer about now keeps its veths and addresses from then, so a slow
@@ -86,8 +90,26 @@ func gather(ctx context.Context, dc *docker.Client, cfg rules.Config, prev map[s
 		return nil, err
 	}
 	dns := defaultDNS()
-	for _, id := range ids {
-		c, err := w.container(ctx, dc, id, drivers, dns)
+	// Docker answers many requests at once much sooner than one by one.
+	type result struct {
+		c   *ctr
+		err error
+	}
+	results := make([]result, len(ids))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, inspectors)
+	for i, id := range ids {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			c, err := w.container(ctx, dc, id, drivers, dns)
+			results[i] = result{c, err}
+		}()
+	}
+	wg.Wait()
+	for i, id := range ids {
+		c, err := results[i].c, results[i].err
 		var se *docker.StatusError
 		switch {
 		case err == nil:
