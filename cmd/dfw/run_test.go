@@ -1,0 +1,90 @@
+package main
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"dfw/internal/docker"
+	"dfw/internal/nft"
+	"dfw/internal/rules"
+)
+
+// testRunner returns a runner as dfw run has at start, for Docker dc, with
+// files of its own. The script tool stands in for nft and conntrack.
+func testRunner(t *testing.T, tool string, dc *docker.Client) *runner {
+	n, c, act, app, st := nft.Path, conntrackPath, activeFile, appliedFile, stateFile
+	dir := t.TempDir()
+	nft.Path, conntrackPath = filepath.Join(dir, "tool"), filepath.Join(dir, "tool")
+	activeFile, appliedFile, stateFile = filepath.Join(dir, "rules.json"), filepath.Join(dir, "applied"), filepath.Join(dir, "open-bridges")
+	if err := os.WriteFile(nft.Path, []byte("#!/bin/sh\n"+tool+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { nft.Path, conntrackPath, activeFile, appliedFile, stateFile = n, c, act, app, st })
+	return &runner{dc: dc, applied: map[string]nft.Container{}, known: map[int]bool{},
+		logged: map[string]bool{}, strays: map[int]time.Time{}, pending: map[netip.Addr]bool{}, cleared: map[int]bool{}}
+}
+
+// TestConfirmsLoadedRules checks that dfw apply is only told that its rules are
+// in force once the table is made from them, not when they were just read.
+func TestConfirmsLoadedRules(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(d *fake, nftDown string)
+	}{
+		{"Docker doesn't answer", func(d *fake, _ string) { d.down[""] = true }},
+		{"the table doesn't load", func(_ *fake, nftDown string) {
+			if err := os.WriteFile(nftDown, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		nftDown := filepath.Join(t.TempDir(), "down")
+		d := dockerFake(t)
+		// The stand-in lists nothing, so no table reads back by itself.
+		r := testRunner(t, "cat >/dev/null; ! [ -e "+nftDown+" ]", d.Client)
+		// apply is dfw apply's part, up to where it waits. It returns the
+		// hash it waits for.
+		apply := func(text string) string {
+			if err := os.Remove(appliedFile); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			hash, err := saveActive([]rules.File{{Name: "rules", Text: text}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return hash
+		}
+		// readBack is what happens once the table in the kernel reads back as
+		// the one last loaded, as after a repair.
+		readBack := func() {
+			r.ok = true
+			r.markApplied()
+		}
+
+		old := apply("network web\n")
+		r.reconcile()
+		if got := readApplied(); got != "" {
+			t.Errorf("%s: confirmed %q before the table was read back", tc.name, got)
+		}
+		// The new rules come before the old ones' table was read back.
+		hash := apply("network free\n")
+		tc.fail(d, nftDown)
+		if !r.reconcile() {
+			t.Errorf("%s: the reconcile didn't fail", tc.name)
+		}
+		readBack()
+		if got := readApplied(); got != old {
+			t.Errorf("%s: confirmed %q, want the old rules' %q (the new ones' is %q)", tc.name, got, old, hash)
+		}
+		clear(d.down)
+		os.Remove(nftDown)
+		r.reconcile()
+		readBack()
+		if got := readApplied(); got != hash {
+			t.Errorf("%s: confirmed %q once it works again, want the new rules' %q", tc.name, got, hash)
+		}
+	}
+}

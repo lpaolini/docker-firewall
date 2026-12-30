@@ -30,6 +30,7 @@ type runner struct {
 	dc      *docker.Client
 	cfg     *rules.Config            // rules in use; nil until the active rules were read
 	cfgHash string                   // hash of the active rules in cfg
+	rsHash  string                   // hash of the active rules rs is made from
 	applied map[string]nft.Container // by container ID
 	cutAll  bool                     // cut every container's connections after the next apply
 	prev    *nft.State               // the table dfw run started with, until the first apply
@@ -226,14 +227,16 @@ func (r *runner) config() *rules.Config {
 }
 
 // markApplied tells dfw apply that the active rules are in force: in the
-// table, with every connection that lost its permission cut.
+// table, with every connection that lost its permission cut. Those are the
+// rules the table is made from (rsHash). The ones last read (cfgHash) may be
+// newer, if Docker couldn't be read since, or their table didn't load.
 // It rewrites the file whenever it differs, since it is deleted before each
 // change to the table.
 func (r *runner) markApplied() {
-	if r.busy() || r.cfgHash == "" || !r.ok {
+	if r.busy() || r.rsHash == "" || !r.ok {
 		return
 	}
-	if err := writeAtomic(appliedFile, []byte(r.cfgHash+"\n")); err != nil {
+	if err := writeAtomic(appliedFile, []byte(r.rsHash+"\n")); err != nil {
 		logf("warning: can't record that the rules are applied: %v", err)
 	}
 }
@@ -294,6 +297,7 @@ func (r *runner) reconcile() (retry bool) {
 	rs.Containers = ready
 	text := nft.Render(rs)
 	if text == r.text && r.ok {
+		r.rsHash = r.cfgHash
 		r.markApplied()
 		return retry || r.busy()
 	}
@@ -316,6 +320,7 @@ func (r *runner) reconcile() (retry bool) {
 	default:
 		logf("rules applied for %d containers on networks %s in %v", len(rs.Containers), strings.Join(cfg.Networks, ", "), time.Since(start).Round(time.Millisecond))
 	}
+	r.rsHash = r.cfgHash
 	if err := saveOpen(cfg.Networks, rs.Open); err != nil {
 		logf("warning: can't record the open bridges for the next boot: %v", err)
 	}
