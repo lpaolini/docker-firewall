@@ -206,17 +206,18 @@ func initLive() error {
 	if err := saveOpen(cfg.Networks, rs.Open); err != nil {
 		return err
 	}
-	failed := 0
+	addrs := map[netip.Addr]bool{}
 	for _, c := range w.ctrs {
 		for _, a := range c.addrs {
-			if err := cutAddr(a); err != nil {
-				logf("error: %v", err)
-				failed++
-			}
+			addrs[a] = true
 		}
 	}
-	if failed > 0 {
-		return fmt.Errorf("rules are loaded, but connections of %d addresses could not be cut, so forbidden ones may survive; run it again", failed)
+	failed := cutAddrs(addrs)
+	for _, err := range failed {
+		logf("error: %v", err)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("rules are loaded, but connections of %d addresses could not be cut, so forbidden ones may survive; run it again", len(failed))
 	}
 	// Every connection was cut under these rules, so dfw run needn't again.
 	if err := writeAtomic(appliedFile, []byte(hash+"\n")); err != nil {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -16,16 +18,20 @@ import (
 // conntrackPath is never looked up in $PATH.
 var conntrackPath = "/usr/sbin/conntrack"
 
+// family is a's address family, as conntrack names it.
+func family(a netip.Addr) string {
+	if a.Is6() {
+		return "ipv6"
+	}
+	return "ipv4"
+}
+
 // ctDelete runs conntrack -D with the given filters. Finding nothing to
 // delete is not an error.
 func ctDelete(a netip.Addr, filters ...string) error {
-	fam := "ipv4"
-	if a.Is6() {
-		fam = "ipv6"
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, conntrackPath, append([]string{"-D", "-f", fam}, filters...)...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, conntrackPath, append([]string{"-D", "-f", family(a)}, filters...)...).CombinedOutput()
 	if err != nil && !strings.Contains(string(out), " 0 flow entries") {
 		return fmt.Errorf("conntrack -D %s: %v: %s", strings.Join(filters, " "), err, strings.TrimSpace(string(out)))
 	}
@@ -41,6 +47,81 @@ func cutAddr(a netip.Addr) error {
 		}
 	}
 	return first
+}
+
+// cutAddrs deletes every tracked connection to or from any of addrs, and
+// returns the addresses it failed for, with why.
+//
+// Each conntrack -D reads all tracked connections, however few it deletes, and
+// cutAddr runs four of them. So this lists them once, and cuts only the
+// addresses it finds. A connection that starts after the listing isn't cut,
+// just as one that started after conntrack -D had run never was: the rules in
+// the table by then judge it.
+func cutAddrs(addrs map[netip.Addr]bool) map[netip.Addr]error {
+	byFamily := map[string][]netip.Addr{}
+	for a := range addrs {
+		byFamily[family(a)] = append(byFamily[family(a)], a)
+	}
+	failed := map[netip.Addr]error{}
+	for fam, as := range byFamily {
+		found, listErr := tracked(fam, addrs)
+		for _, a := range as {
+			err := listErr
+			if found[a] {
+				err = cutAddr(a)
+			}
+			if err != nil {
+				failed[a] = err
+			}
+		}
+	}
+	return failed
+}
+
+// tracked returns which of addrs have tracked connections of a family. It fails
+// if it can't read any of the listing, so that no connection is overlooked.
+func tracked(fam string, addrs map[netip.Addr]bool) (map[netip.Addr]bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, conntrackPath, "-L", "-f", fam)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	found := map[netip.Addr]bool{}
+	var bad error
+	lines := bufio.NewScanner(out)
+	for lines.Scan() {
+		n := 0 // a line has the source and destination of both directions
+		for _, f := range strings.Fields(lines.Text()) {
+			if k, v, _ := strings.Cut(f, "="); k == "src" || k == "dst" {
+				if a, err := netip.ParseAddr(v); err == nil {
+					n++
+					if addrs[a] {
+						found[a] = true
+					}
+				}
+			}
+		}
+		if n != 4 {
+			bad = fmt.Errorf("can't read %q", lines.Text())
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("conntrack -L: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if bad == nil {
+		bad = lines.Err()
+	}
+	if bad != nil {
+		return nil, fmt.Errorf("conntrack -L: %w", bad)
+	}
+	return found, nil
 }
 
 // cutPair deletes tracked connections between a and b in either direction.
@@ -72,9 +153,9 @@ func cutRefused() error {
 	return first
 }
 
-// cut deletes a's connections, and retries later if that fails.
-func (r *runner) cut(a netip.Addr) {
-	if err := cutAddr(a); err != nil {
+// cut deletes the connections of addrs, and retries later those that fail.
+func (r *runner) cut(addrs map[netip.Addr]bool) {
+	for a, err := range cutAddrs(addrs) {
 		logf("error: %v; will retry", err)
 		r.pending[a] = true
 	}

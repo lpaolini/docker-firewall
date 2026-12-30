@@ -255,7 +255,9 @@ A single goroutine handles events one at a time:
 5. Before a veth new to the rules is opened, the tracked connections of its
    addresses are deleted with `conntrack -D`, so a dead container's
    `established` entry can't reach a new one that reuses the IP. If that
-   fails, the container stays blocked and it is retried.
+   fails, the container stays blocked and it is retried. Each `conntrack -D`
+   reads every tracked connection, so dfw first lists them once, with
+   `conntrack -L`, and runs it only for the addresses that have any.
 6. Once the new table is in place, connections that lost their permission
    are cut, each once. If a container lost only single addresses or other
    containers, only its connections with those are cut; for any wider range,

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -65,6 +67,50 @@ func TestRevoked(t *testing.T) {
 		slices.Sort(got)
 		if g := strings.Join(got, " "); g != tc.want {
 			t.Errorf("%s: cut %q, want %q", tc.why, g, tc.want)
+		}
+	}
+}
+
+// TestCutAddrs checks that only addresses with connections are cut, wherever
+// they are in one, and that none counts as cut if the listing can't be read.
+func TestCutAddrs(t *testing.T) {
+	defer func(p string) { conntrackPath = p }(conntrackPath)
+	const (
+		v4   = "tcp      6 299 ESTABLISHED src=10.0.0.1 dst=192.0.2.1 sport=5 dport=80 src=10.0.0.2 dst=10.0.0.3 sport=80 dport=5 [ASSURED] mark=0 use=1"
+		ping = "icmp     1 29 src=10.0.0.4 dst=10.0.0.40 type=8 code=0 id=1 [UNREPLIED] src=10.0.0.40 dst=10.0.0.4 type=0 code=0 id=1 mark=0 use=1"
+		v6   = "udp      17 29 src=fd00:0000:0000:0000:0000:0000:0000:0001 dst=fd00::9 sport=5 dport=80 src=fd00::9 dst=fd00::1 sport=80 dport=5 mark=0 use=1"
+	)
+	addrs := map[netip.Addr]bool{}
+	for _, a := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "fd00::1", "fd00::2"} {
+		addrs[netip.MustParseAddr(a)] = true
+	}
+	for _, tc := range []struct{ name, ipv4, ipv6, cut, failed string }{
+		{"some have connections", "echo '" + v4 + "'; echo '" + ping + "'", "echo '" + v6 + "'", "10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4 fd00::1", ""},
+		{"none has", "true", "true", "", ""},
+		{"the listing fails", "echo '" + v4 + "'; exit 1", "echo '" + v6 + "'", "fd00::1", "10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4 10.0.0.5"},
+		{"a line can't be read", "echo '" + v4 + "'", "echo 'udp from fd00::1'; echo '" + v6 + "'", "10.0.0.1 10.0.0.2 10.0.0.3", "fd00::1 fd00::2"},
+		{"a cut fails", "echo '" + ping + "'; touch $0.down", "true", "10.0.0.4", "10.0.0.4"},
+	} {
+		dir := t.TempDir()
+		conntrackPath = filepath.Join(dir, "conntrack")
+		cuts := filepath.Join(dir, "cuts")
+		script := "#!/bin/sh\ncase \"$1 $3\" in\n'-L ipv4') " + tc.ipv4 + ";;\n'-L ipv6') " + tc.ipv6 + ";;\n*) echo \"$5\" >>" + cuts + "; ! [ -e $0.down ];;\nesac\n"
+		if err := os.WriteFile(conntrackPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var failed []string
+		for a := range cutAddrs(addrs) {
+			failed = append(failed, a.String())
+		}
+		slices.Sort(failed)
+		if got := strings.Join(failed, " "); got != tc.failed {
+			t.Errorf("%s: failed for %q, want %q", tc.name, got, tc.failed)
+		}
+		b, _ := os.ReadFile(cuts)
+		cut := strings.Fields(string(b))
+		slices.Sort(cut)
+		if got := strings.Join(slices.Compact(cut), " "); got != tc.cut {
+			t.Errorf("%s: cut %q, want %q", tc.name, got, tc.cut)
 		}
 	}
 }

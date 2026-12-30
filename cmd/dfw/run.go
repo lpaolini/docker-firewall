@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -247,11 +248,8 @@ func (r *runner) busy() bool { return len(r.pending) > 0 || r.unmark }
 // reconcile brings the table in line with the rules and Docker. It returns
 // true when something failed that should be retried soon.
 func (r *runner) reconcile() (retry bool) {
-	for a := range r.pending {
-		if err := cutAddr(a); err == nil {
-			delete(r.pending, a)
-		}
-	}
+	failed := cutAddrs(r.pending)
+	maps.DeleteFunc(r.pending, func(a netip.Addr, _ bool) bool { return failed[a] == nil })
 	if r.unmark {
 		r.unmark = cutRefused() != nil
 	}
@@ -275,19 +273,26 @@ func (r *runner) reconcile() (retry bool) {
 	// A veth new to the rules may have an IP whose old connections are still
 	// tracked. Cut them while it is still blocked, so none can be reused; if
 	// that fails, it stays blocked and is retried.
-	ready := rs.Containers[:0:0]
+	fresh := map[netip.Addr]bool{}
 	for _, c := range rs.Containers {
-		ok := true
 		for _, p := range c.Ports {
 			if !r.known[p.Ifindex] {
 				for _, a := range []netip.Addr{p.IPv4, p.IPv6} {
 					if a.IsValid() {
-						if err := cutAddr(a); err != nil {
-							logf("error: %v; container %.12s stays blocked until it succeeds", err, c.ID)
-							ok, retry = false, true
-						}
+						fresh[a] = true
 					}
 				}
+			}
+		}
+	}
+	failed = cutAddrs(fresh)
+	ready := rs.Containers[:0:0]
+	for _, c := range rs.Containers {
+		ok := true
+		for _, a := range portAddrs(c) {
+			if err := failed[a]; err != nil {
+				logf("error: %v; container %.12s stays blocked until it succeeds", err, c.ID)
+				ok, retry = false, true
 			}
 		}
 		if ok {
@@ -345,9 +350,7 @@ func (r *runner) reconcile() (retry bool) {
 			cut[p[0]] = true
 		}
 	}
-	for a := range cut {
-		r.cut(a)
-	}
+	r.cut(cut)
 	r.cutAll, r.prev = false, nil
 	// A refused connection stays marked, and dropped, for as long as it is
 	// tracked. Delete those, so that ones the new table allows can start; the
@@ -449,11 +452,13 @@ func (r *runner) check() {
 		logf("error: restoring the table failed: %v", err)
 	}
 	if loaded && r.cutAll {
+		all := map[netip.Addr]bool{}
 		for _, c := range r.applied {
 			for _, a := range portAddrs(c) {
-				r.cut(a)
+				all[a] = true
 			}
 		}
+		r.cut(all)
 		r.cutAll = false
 		r.markApplied()
 	}
