@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +36,16 @@ func New(path string) *Client {
 	}
 }
 
+// ErrPodman means that Podman answers on Docker's socket, as its podman-docker
+// package arranges. Podman leaves the networks' bridges out of Docker's API,
+// so dfw would take a filtered network's bridge for an unrelated one and open
+// it.
+var ErrPodman = errors.New("Podman answers on Docker's socket, and dfw filters only Docker's networks")
+
+// byPodman reports whether an answer is Podman's, which sets this header on
+// every one.
+func byPodman(resp *http.Response) bool { return resp.Header.Get("Libpod-API-Version") != "" }
+
 func (c *Client) get(ctx context.Context, path string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
@@ -45,6 +56,9 @@ func (c *Client) get(ctx context.Context, path string, v any) error {
 		return fmt.Errorf("docker: %w", err)
 	}
 	defer resp.Body.Close()
+	if byPodman(resp) {
+		return fmt.Errorf("docker: %w", ErrPodman)
+	}
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return &StatusError{resp.StatusCode, fmt.Sprintf("docker GET %s: %s: %s", path, resp.Status, b)}
@@ -172,6 +186,10 @@ func (c *Client) Events(ctx context.Context, ch chan<- Event) error {
 	resp, err := c.stream.Do(req)
 	if err != nil {
 		return fmt.Errorf("docker events: %w", err)
+	}
+	if byPodman(resp) {
+		resp.Body.Close()
+		return fmt.Errorf("docker events: %w", ErrPodman)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()

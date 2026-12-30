@@ -290,6 +290,9 @@ table loaded at boot opens the same bridges. As a result:
   reports it running, up to about a second after its process starts. TCP
   retries a dropped connection after about a second; apps with short
   timeouts or no retry must cope on their own.
+- **Podman on Docker's socket** (the `podman-docker` package) isn't Docker:
+  its answers leave out the networks' bridges, so dfw refuses them with an
+  error and changes nothing.
 - Root on the host can change the table. dfw repairs it, but containers are
   unfiltered for that moment.
 - Anyone with Docker API access can attach containers to the networks or give
