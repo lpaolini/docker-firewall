@@ -594,9 +594,6 @@ func canon(v any, ifnames map[string]int) string {
 		if a, err := netip.ParseAddr(t); err == nil {
 			return rules.AddrRange(a).String()
 		}
-		if t == "tcp" || t == "udp" {
-			return t
-		}
 		if i, ok := ifnames[t]; ok {
 			return strconv.Itoa(i)
 		}
@@ -622,6 +619,17 @@ func canon(v any, ifnames map[string]int) string {
 			parts := make([]string, len(x))
 			for i, p := range x {
 				parts[i] = canon(p, ifnames)
+			}
+			// The middle one of three is a MAC or a protocol, never an
+			// interface. nft gives a protocol's number where the system has
+			// no /etc/protocols.
+			if len(x) == 3 {
+				switch m := x[1].(type) {
+				case string:
+					parts[1] = m
+				case float64:
+					parts[1] = rules.ProtoName(uint8(m))
+				}
 			}
 			return strings.Join(parts, " . ")
 		}

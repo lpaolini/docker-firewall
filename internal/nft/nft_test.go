@@ -324,6 +324,21 @@ func TestParseState(t *testing.T) {
 	if d := Diff(Intended(sample()), st); d != "" {
 		t.Fatalf("listing differs from intent: %s", d)
 	}
+	// Without /etc/protocols, nft gives protocols by number. And an interface
+	// may have a protocol's name.
+	bare := strings.NewReplacer(`, "tcp", `, `, 6, `, `, "udp", `, `, 17, `).Replace(string(js))
+	for _, js := range []string{string(js), bare} {
+		st, err := parseState([]byte(js), map[string]int{"tcp": 77})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := Diff(Intended(sample()), st); d != "" {
+			t.Errorf("listing differs from intent: %s", d)
+		}
+	}
+	if bare == string(js) {
+		t.Fatal("the sample names no protocol")
+	}
 	for _, n := range counters(sample().Containers[0]) {
 		if v, ok := st.Counters[n]; !ok || v != 0 {
 			t.Errorf("counter %s reads %d, %v; want 0, true", n, v, ok)
