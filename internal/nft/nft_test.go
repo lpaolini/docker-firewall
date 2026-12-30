@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"dfw/internal/netlink"
 	"dfw/internal/rules"
 )
 
@@ -82,6 +83,53 @@ func TestRenderGolden(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestGeneration checks what dfw run relies on to skip reading the table: the
+// ruleset's generation changes with every change to it, and with nothing
+// else. It runs with the other kernel tests.
+func TestGeneration(t *testing.T) {
+	if os.Getenv("DFW_TEST_APPLY") != "1" {
+		t.Skip("set DFW_TEST_APPLY=1 to load rules into the kernel")
+	}
+	defer Delete()
+	gen := func() uint32 {
+		g, err := netlink.NftGeneration()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	text := Render(sample())
+	if err := Apply(text); err != nil {
+		t.Fatal(err)
+	}
+	was := gen()
+	if _, err := List(nil); err != nil {
+		t.Fatal(err)
+	}
+	if now := gen(); now != was {
+		t.Errorf("reading the table changed the generation from %d to %d", was, now)
+	}
+	for _, change := range []struct {
+		name string
+		do   func() error
+	}{
+		{"loading the same table again", func() error { return Apply(text) }},
+		{"adding a rule", func() error { return Apply("add rule bridge fw from_host accept\n") }},
+		{"adding an element", func() error { return Apply("add element bridge fw open_bridges { br9 }\n") }},
+		{"a change to another table", func() error { return Apply("add table ip other\ndelete table ip other\n") }},
+		{"deleting the table", Delete},
+	} {
+		if err := change.do(); err != nil {
+			t.Fatalf("%s: %v", change.name, err)
+		}
+		now := gen()
+		if now == was {
+			t.Errorf("%s left the generation at %d", change.name, was)
+		}
+		was = now
 	}
 }
 

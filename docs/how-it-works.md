@@ -298,7 +298,10 @@ A single goroutine handles events one at a time:
    for Docker to answer, and the 30-second reconcile checks it too. Connections may have started while the table was gone or
    changed, and would pass as established, so after a repair it cuts every
    container's connections, and allowed ones reconnect. It does the same if
-   it starts and finds no table.
+   it starts and finds no table. dfw's own loads notify too: when the
+   ruleset's generation is still the one the table read back as intended at,
+   right after it was loaded, nothing has changed since, and it isn't read
+   again.
 
 `nft` is called by absolute path with the ruleset on stdin. The ruleset holds
 only values already parsed into typed form (addresses, prefixes, integers,

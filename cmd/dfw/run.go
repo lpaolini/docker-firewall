@@ -42,6 +42,8 @@ type runner struct {
 	text    string                   // ruleset text last applied
 	fp      string                   // rule fingerprint after the last apply
 	ok      bool                     // the kernel matched rs after the last apply
+	gen     uint32                   // nftables generation when it was found to match
+	genOK   bool                     // gen is known
 	known   map[int]bool             // veths that have had rules
 	pending map[netip.Addr]bool      // addresses whose connections still need cutting
 	logged  map[string]bool          // warnings logged, to log only new ones
@@ -49,6 +51,9 @@ type runner struct {
 	ctrs    map[string]*ctr          // containers as last read, by ID
 	lastFix time.Time
 }
+
+// nftGeneration reads the generation of the nftables ruleset. Tests replace it.
+var nftGeneration = netlink.NftGeneration
 
 // fill puts one in c, which holds no more than that.
 func fill(c chan<- struct{}) {
@@ -189,7 +194,7 @@ func cmdRun() error {
 			if r.reconcile() {
 				retry.Reset(retryAfter)
 			}
-			r.check()
+			r.check(false)
 		case <-retry.C:
 			if events != nil && r.reconcile() {
 				retry.Reset(retryAfter)
@@ -370,17 +375,21 @@ func lostSince(prev *nft.State, c nft.Container) bool {
 // apply loads text and confirms the kernel holds what was intended. loaded
 // reports whether the table was replaced, even if the check then failed.
 func (r *runner) apply(text string, rs nft.Ruleset) (loaded bool, err error) {
-	r.ok = false
+	r.ok, r.genOK = false, false
 	r.lastFix = time.Now()
 	if err := nft.Apply(text); err != nil {
 		return false, err
 	}
 	r.text, r.rs = text, rs
+	// Read before the table is: if the table then matches, nothing changed
+	// it up to this generation.
+	gen, genErr := nftGeneration()
 	st, err := verify(rs)
 	if err != nil {
 		return true, err
 	}
 	r.fp, r.ok = st.Rules, true
+	r.gen, r.genOK = gen, genErr == nil
 	return true, nil
 }
 
@@ -411,11 +420,19 @@ func (r *runner) tableChanged() {
 		time.AfterFunc(wait, func() { fill(r.changed) })
 		return
 	}
-	r.check()
+	r.check(true)
 }
 
-// check repairs the table if anything but dfw changed it.
-func (r *runner) check() {
+// check repairs the table if anything but dfw changed it. When notified of
+// a change, it first asks whether any change at all was made since the table
+// last matched, which dfw's own changes cause: reading the whole table back
+// takes much longer.
+func (r *runner) check(notified bool) {
+	if notified && r.ok && r.genOK {
+		if gen, err := nftGeneration(); err == nil && gen == r.gen {
+			return
+		}
+	}
 	links, err := netlink.Links(-1)
 	if err != nil {
 		logf("error: %v", err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -132,5 +133,37 @@ esac`, dockerFake(t).Client)
 	default:
 		silent.Close()
 		<-done
+	}
+}
+
+// TestCheckSkipsUnchanged checks that a notified change to the table is read
+// back, unless the ruleset's generation shows that nothing changed since the
+// table last read back as intended. The 30-second check always reads it.
+func TestCheckSkipsUnchanged(t *testing.T) {
+	defer func(f func() (uint32, error)) { nftGeneration = f }(nftGeneration)
+	lists := filepath.Join(t.TempDir(), "lists")
+	r := testRunner(t, `[ "$1" != -j ] || echo >>`+lists+`; echo '{"nftables": []}'`, nil)
+	for _, tc := range []struct {
+		name                string
+		notified, ok, genOK bool
+		now                 uint32
+		err                 error
+		reads               bool
+	}{
+		{"notified, the generation is the same", true, true, true, 7, nil, false},
+		{"notified, the generation changed", true, true, true, 8, nil, true},
+		{"notified, the generation can't be read", true, true, true, 7, errors.New("no"), true},
+		{"notified, no generation was recorded", true, true, false, 7, nil, true},
+		{"notified, the table didn't read back as intended", true, false, true, 7, nil, true},
+		{"the 30-second check", false, true, true, 7, nil, true},
+	} {
+		os.Remove(lists)
+		r.ok, r.gen, r.genOK = tc.ok, 7, tc.genOK
+		nftGeneration = func() (uint32, error) { return tc.now, tc.err }
+		r.check(tc.notified)
+		_, err := os.Stat(lists)
+		if read := err == nil; read != tc.reads {
+			t.Errorf("%s: the table was read: %v, want %v", tc.name, read, tc.reads)
+		}
 	}
 }

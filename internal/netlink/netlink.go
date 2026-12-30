@@ -32,7 +32,9 @@ const (
 	nfnlSubsysNftables = 10
 	nfnlgrpNftables    = 7
 	nfprotoBridge      = 7
-	nftMsgNewgen       = 16
+	nftMsgNewgen       = 15
+	nftMsgGetgen       = 16
+	nftaGenID          = 1
 
 	solNetlink   = 270 // not in package syscall
 	nlmFDumpIntr = 0x10
@@ -86,7 +88,13 @@ func i32(v int32) []byte { return ne.AppendUint32(nil, uint32(v)) }
 
 // request sends one rtnetlink request and returns the payloads of the replies.
 func request(typ, flags uint16, body []byte) ([][]byte, error) {
-	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+	return requestProto(syscall.NETLINK_ROUTE, typ, flags, body)
+}
+
+// requestProto sends one request of netlink protocol proto and returns the
+// payloads of the replies.
+func requestProto(proto int, typ, flags uint16, body []byte) ([][]byte, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
 		return nil, os.NewSyscallError("socket", err)
 	}
@@ -236,6 +244,24 @@ func NsidOfPid(pid int) (int, error) {
 		return -1, fmt.Errorf("netns id of pid %d: %w", pid, err)
 	}
 	return id, nil
+}
+
+// NftGeneration returns the generation of the namespace's nftables ruleset,
+// which every change to any table increments.
+func NftGeneration() (uint32, error) {
+	body := []byte{syscall.AF_UNSPEC, 0, 0, 0} // struct nfgenmsg
+	msgs, err := requestProto(syscall.NETLINK_NETFILTER, nfnlSubsysNftables<<8|nftMsgGetgen, 0, body)
+	if err != nil {
+		return 0, fmt.Errorf("nftables generation: %w", err)
+	}
+	for _, m := range msgs {
+		for _, a := range parseAttrs(m[min(4, len(m)):]) {
+			if a.typ == nftaGenID && len(a.data) >= 4 {
+				return binary.BigEndian.Uint32(a.data), nil
+			}
+		}
+	}
+	return 0, errors.New("nftables generation: no ID in reply")
 }
 
 // WatchNftables calls changed whenever a bridge-family table named table
