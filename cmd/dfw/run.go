@@ -29,6 +29,7 @@ const (
 
 type runner struct {
 	dc      *docker.Client
+	changed chan struct{}            // holds one while a change to the table is to be looked at
 	cfg     *rules.Config            // rules in use; nil until the active rules were read
 	cfgHash string                   // hash of the active rules in cfg
 	rsHash  string                   // hash of the active rules rs is made from
@@ -49,6 +50,14 @@ type runner struct {
 	lastFix time.Time
 }
 
+// fill puts one in c, which holds no more than that.
+func fill(c chan<- struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
 func cmdRun() error {
 	// If the active rules were never confirmed (an earlier dfw run or dfw
 	// enable stopped before its cuts were done), the table may allow
@@ -65,7 +74,7 @@ func cmdRun() error {
 		logf("error: the rules in %s have errors, so the rules last applied are used", filepath.Dir(rulesPath))
 	}
 	dc := docker.New(dockerSock)
-	r := &runner{dc: dc, applied: map[string]nft.Container{}, known: map[int]bool{},
+	r := &runner{dc: dc, changed: make(chan struct{}, 1), applied: map[string]nft.Container{}, known: map[int]bool{},
 		logged: map[string]bool{}, strays: map[int]time.Time{}, pending: map[netip.Addr]bool{},
 		cutAll: cutAll, cleared: map[int]bool{}}
 
@@ -105,20 +114,9 @@ func cmdRun() error {
 	}
 
 	poke := make(chan struct{}, 1)
-	notify := func() {
-		select {
-		case poke <- struct{}{}:
-		default:
-		}
-	}
-	nftChanged := make(chan struct{}, 1)
+	notify := func() { fill(poke) }
 	go func() {
-		err := netlink.WatchNftables(nft.Table, func() {
-			select {
-			case nftChanged <- struct{}{}:
-			default:
-			}
-		})
+		err := netlink.WatchNftables(nft.Table, func() { fill(r.changed) })
 		logf("error: nftables watch stopped: %v; relying on the %v reconcile", err, reconcileEvery)
 	}()
 	go func() {
@@ -147,7 +145,6 @@ func cmdRun() error {
 	tick := time.NewTicker(reconcileEvery)
 	retry := time.NewTimer(retryAfter)
 	retry.Stop()
-	var recheck <-chan time.Time
 	for {
 		if events == nil {
 			ch := make(chan docker.Event, 64)
@@ -186,15 +183,8 @@ func cmdRun() error {
 			if r.reconcile() {
 				retry.Reset(retryAfter)
 			}
-		case <-nftChanged:
-			if wait := restoreGap - time.Since(r.lastFix); wait > 0 {
-				recheck = time.After(wait)
-				continue
-			}
-			r.check()
-		case <-recheck:
-			recheck = nil
-			r.check()
+		case <-r.changed:
+			r.tableChanged()
 		case <-tick.C:
 			if r.reconcile() {
 				retry.Reset(retryAfter)
@@ -258,7 +248,7 @@ func (r *runner) reconcile() (retry bool) {
 		logf("error: no active rules, so the table is left as it is")
 		return true
 	}
-	w, err := gather(context.Background(), r.dc, *cfg, r.ctrs)
+	w, err := r.gather(*cfg)
 	if err != nil {
 		logf("error: can't read Docker, keeping the current rules: %v", err)
 		return true
@@ -394,6 +384,36 @@ func (r *runner) apply(text string, rs nft.Ruleset) (loaded bool, err error) {
 	}
 	r.fp, r.ok = st.Rules, true
 	return true, nil
+}
+
+// gather reads the world. Docker may take long to answer. If the table is
+// changed or deleted meanwhile, it is repaired without waiting for that, since
+// nothing is filtered while it is gone.
+func (r *runner) gather(cfg rules.Config) (w *world, err error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w, err = gather(context.Background(), r.dc, cfg, r.ctrs)
+	}()
+	for {
+		select {
+		case <-done:
+			return w, err
+		case <-r.changed:
+			r.tableChanged()
+		}
+	}
+}
+
+// tableChanged checks the table after a change to it. That waits until
+// restoreGap after dfw last loaded it, so that repairs don't follow each other
+// without a pause.
+func (r *runner) tableChanged() {
+	if wait := restoreGap - time.Since(r.lastFix); wait > 0 {
+		time.AfterFunc(wait, func() { fill(r.changed) })
+		return
+	}
+	r.check()
 }
 
 // check repairs the table if anything but dfw changed it.

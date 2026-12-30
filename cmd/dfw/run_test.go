@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ func testRunner(t *testing.T, tool string, dc *docker.Client) *runner {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { nft.Path, conntrackPath, activeFile, appliedFile, stateFile = n, c, act, app, st })
-	return &runner{dc: dc, applied: map[string]nft.Container{}, known: map[int]bool{},
+	return &runner{dc: dc, changed: make(chan struct{}, 1), applied: map[string]nft.Container{}, known: map[int]bool{},
 		logged: map[string]bool{}, strays: map[int]time.Time{}, pending: map[netip.Addr]bool{}, cleared: map[int]bool{}}
 }
 
@@ -86,5 +87,50 @@ func TestConfirmsLoadedRules(t *testing.T) {
 		if got := readApplied(); got != hash {
 			t.Errorf("%s: confirmed %q once it works again, want the new rules' %q", tc.name, got, hash)
 		}
+	}
+}
+
+// TestRepairsWhileReading checks that a deleted table is restored while
+// Docker doesn't answer, not only once it does or is given up on.
+func TestRepairsWhileReading(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	r := testRunner(t, `case $1 in
+-f) cat >/dev/null; rm -f `+gone+`;;
+-j) ! [ -e `+gone+` ] || { echo "Error: No such file or directory" >&2; exit 1; };;
+esac`, dockerFake(t).Client)
+	if _, err := saveActive([]rules.File{{Name: "rules", Text: "network web\nallow [web] -> internet\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if r.reconcile(); r.text == "" {
+		t.Fatal("the rules weren't applied")
+	}
+	// It takes connections, and never answers.
+	silent, err := net.Listen("unix", filepath.Join(t.TempDir(), "sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	r.dc = docker.New(silent.Addr().String())
+	done := make(chan bool)
+	go func() { done <- r.reconcile() }()
+	if err := os.WriteFile(gone, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Within restoreGap of the load above, so the repair waits for that first.
+	fill(r.changed)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(gone); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the table is still gone after 5 s")
+		}
+	}
+	select {
+	case <-done:
+		t.Error("the reading had ended, so this tested nothing")
+	default:
+		silent.Close()
+		<-done
 	}
 }

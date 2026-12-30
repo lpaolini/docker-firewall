@@ -267,8 +267,8 @@ A single goroutine handles events one at a time:
    and `dfw apply` keeps waiting (up to 30 s).
 7. It subscribes to nftables change notifications (`NFNLGRP_NFTABLES`). If
    the table changes or disappears outside dfw, it restores it within a
-   second (repairs are at most one per second), and the 30-second reconcile
-   checks it too. Connections may have started while the table was gone or
+   second (repairs are at most one per second), even while a reconcile waits
+   for Docker to answer, and the 30-second reconcile checks it too. Connections may have started while the table was gone or
    changed, and would pass as established, so after a repair it cuts every
    container's connections, and allowed ones reconnect. It does the same if
    it starts and finds no table.
