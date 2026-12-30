@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os/exec"
-	"slices"
 	"strings"
 	"time"
 
@@ -92,31 +92,76 @@ func portAddrs(c nft.Container) []netip.Addr {
 	return out
 }
 
-// cutRevoked deletes connections that old allowed and new doesn't. Where a
-// single peer address was removed only that pair is cut; for anything wider,
-// or if that fails, all of the container's connections are cut, and allowed
-// ones reconnect.
-func (r *runner) cutRevoked(old, new nft.Container) {
-	lost := rules.Normalize(append(rules.Removed(old.Out, new.Out), rules.Removed(old.In, new.In)...))
-	if len(lost) == 0 {
-		return
+// pair is two addresses whose connections with each other are cut, the lower
+// first.
+type pair [2]netip.Addr
+
+// revoked returns what to cut when the containers in old become those in next,
+// both by ID: the addresses to cut every connection of, and the pairs of
+// addresses to cut those between. Each connection is in it once, though both
+// its ends lost it.
+//
+//   - An address its container no longer has is cut off.
+//   - Between a container and a single address, or another container's, only
+//     what they had with each other is cut. Containers often have adjacent
+//     addresses, so those count one by one, not as the range they add up to.
+//   - A container that lost any wider range is cut off, and what is still
+//     allowed reconnects.
+func revoked(old, next map[string]nft.Container) (map[netip.Addr]bool, map[pair]bool) {
+	cut, pairs := map[netip.Addr]bool{}, map[pair]bool{}
+	var known []rules.Range // the containers' addresses
+	for id, c := range old {
+		gone := map[netip.Addr]bool{}
+		for _, a := range portAddrs(c) {
+			known = append(known, rules.AddrRange(a))
+			gone[a] = true
+		}
+		for _, a := range portAddrs(next[id]) {
+			delete(gone, a)
+		}
+		maps.Copy(cut, gone)
 	}
-	own := portAddrs(new)
-	// Only addresses of a family the container has can be its peers.
-	lost = slices.DeleteFunc(lost, func(x rules.Range) bool {
-		return !slices.ContainsFunc(own, func(a netip.Addr) bool { return a.Is4() == x.Is4() })
-	})
-	all := slices.ContainsFunc(lost, func(x rules.Range) bool { return x.Lo != x.Hi })
-	for _, x := range lost {
-		for _, a := range own {
-			if !all && a.Is4() == x.Is4() && cutPair(a, x.Lo) != nil {
-				all = true
+	for id, c := range old {
+		n, ok := next[id]
+		if !ok {
+			continue
+		}
+		lost := append(rules.Removed(c.Out, n.Out), rules.Removed(c.In, n.In)...)
+		if len(lost) == 0 {
+			continue
+		}
+		var peers []netip.Addr
+		for _, k := range known {
+			if len(rules.Subtract([]rules.Range{k}, lost)) == 0 {
+				peers = append(peers, k.Lo)
+			}
+		}
+		var wide4, wide6 bool
+		for _, x := range rules.Subtract(lost, known) {
+			switch {
+			case x.Lo == x.Hi:
+				peers = append(peers, x.Lo)
+			case x.Is4():
+				wide4 = true
+			default:
+				wide6 = true
+			}
+		}
+		for _, a := range portAddrs(n) {
+			if a.Is4() && wide4 || !a.Is4() && wide6 {
+				cut[a] = true
+			}
+			for _, b := range peers {
+				switch {
+				case a.Is4() != b.Is4() || a == b: // never peers
+				case a.Less(b):
+					pairs[pair{a, b}] = true
+				default:
+					pairs[pair{b, a}] = true
+				}
 			}
 		}
 	}
-	if all {
-		for _, a := range own {
-			r.cut(a)
-		}
-	}
+	maps.DeleteFunc(pairs, func(p pair, _ bool) bool { return cut[p[0]] || cut[p[1]] })
+	return cut, pairs
 }

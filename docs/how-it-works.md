@@ -257,10 +257,10 @@ A single goroutine handles events one at a time:
    `established` entry can't reach a new one that reuses the IP. If that
    fails, the container stays blocked and it is retried.
 6. Once the new table is in place, connections that lost their permission
-   are cut. If only single peer addresses were removed, only the connections
-   between the container and those addresses are cut; for anything wider,
-   all the container's connections are, and allowed ones reconnect. A
-   container that is gone has all its connections cut. If a cut fails, it is
+   are cut, each once. If a container lost only single addresses or other
+   containers, only its connections with those are cut; for any wider range,
+   all its connections of that IP version are, and allowed ones reconnect. An
+   address its container no longer has loses all of them. If a cut fails, it is
    retried on every reconcile; until then the connection survives,
    and `dfw apply` keeps waiting (up to 30 s).
 7. It subscribes to nftables change notifications (`NFNLGRP_NFTABLES`). If

@@ -327,21 +327,21 @@ func (r *runner) reconcile() (retry bool) {
 		}
 	}
 	r.known = known
-	for id, old := range r.applied {
-		if c, ok := next[id]; ok {
-			r.cutRevoked(old, c)
-		} else {
-			for _, a := range portAddrs(old) {
-				r.cut(a)
-			}
-		}
-	}
+	cut, pairs := revoked(r.applied, next)
 	for _, c := range next {
 		if r.cutAll || r.prev != nil && lostSince(r.prev, c) {
 			for _, a := range portAddrs(c) {
-				r.cut(a)
+				cut[a] = true
 			}
 		}
+	}
+	for p := range pairs {
+		if !cut[p[0]] && !cut[p[1]] && cutPair(p[0], p[1]) != nil {
+			cut[p[0]] = true
+		}
+	}
+	for a := range cut {
+		r.cut(a)
 	}
 	r.cutAll, r.prev = false, nil
 	// A refused connection stays marked, and dropped, for as long as it is
