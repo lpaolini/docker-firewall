@@ -114,3 +114,59 @@ func TestCutAddrs(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkOpen checks that the connections of the addresses that have any get
+// both marks, by the two places a container's own address has in one, and that
+// a listing or an update that fails is reported, but not one that finds none.
+func TestMarkOpen(t *testing.T) {
+	defer func(p string) { conntrackPath = p }(conntrackPath)
+	const (
+		out = "tcp      6 299 ESTABLISHED src=10.0.0.1 dst=192.0.2.1 sport=5 dport=80 src=192.0.2.1 dst=198.51.100.1 sport=80 dport=5 [ASSURED] mark=0 use=1"
+		in  = "udp      17 29 src=192.0.2.1 dst=198.51.100.1 sport=5 dport=80 src=10.0.0.2 dst=192.0.2.1 sport=80 dport=5 mark=0 use=1"
+		v6  = "udp      17 29 src=fd00::1 dst=fd00::9 sport=5 dport=80 src=fd00::9 dst=fd00::1 sport=80 dport=5 mark=0 use=1"
+	)
+	addrs := map[netip.Addr]bool{}
+	for _, a := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "fd00::1"} {
+		addrs[netip.MustParseAddr(a)] = true
+	}
+	const none = `echo "conntrack v1.4.8 (conntrack-tools): 0 flow entries have been updated." >&2; exit 1`
+	for _, tc := range []struct {
+		name, list, update string
+		marked             string
+		fails              bool
+	}{
+		{"some have connections", "echo '" + out + "'; echo '" + in + "'", "true", "ipv4:10.0.0.1 ipv4:10.0.0.2 ipv6:fd00::1", false},
+		{"an update finds none", "echo '" + out + "'", none, "ipv4:10.0.0.1 ipv6:fd00::1", false},
+		{"an update fails", "echo '" + out + "'", "exit 1", "ipv4:10.0.0.1 ipv6:fd00::1", true},
+		{"the listing fails", "exit 1", "true", "ipv6:fd00::1", true},
+	} {
+		dir := t.TempDir()
+		conntrackPath = filepath.Join(dir, "conntrack")
+		calls := filepath.Join(dir, "calls")
+		script := "#!/bin/sh\ncase \"$1 $3\" in\n'-L ipv4') " + tc.list + ";;\n'-L ipv6') echo '" + v6 + "';;\n*) echo \"$*\" >>" + calls + "; " + tc.update + ";;\nesac\n"
+		if err := os.WriteFile(conntrackPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := markOpen(addrs); (err != nil) != tc.fails {
+			t.Errorf("%s: markOpen returned %v, want an error: %v", tc.name, err, tc.fails)
+		}
+		var want []string
+		for _, m := range strings.Fields(tc.marked) {
+			fam, a, _ := strings.Cut(m, ":")
+			for _, f := range []string{"--orig-src", "--reply-src"} {
+				want = append(want, "-U -f "+fam+" "+f+" "+a+" --mark 0x30000000/0x30000000")
+			}
+		}
+		b, _ := os.ReadFile(calls)
+		got := strings.Split(strings.TrimSpace(string(b)), "\n")
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: ran conntrack %q, want %q", tc.name, got, want)
+		}
+	}
+	conntrackPath = filepath.Join(t.TempDir(), "none")
+	if err := markOpen(nil); err != nil {
+		t.Errorf("markOpen of no address ran conntrack: %v", err)
+	}
+}

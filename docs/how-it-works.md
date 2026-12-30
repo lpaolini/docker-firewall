@@ -165,8 +165,9 @@ rules, against the sets `port_mac`, `port_arp`, `port_ip4`, `port_ip6`,
 `port_nd` and `port_ndd`, which hold every filtered port's MAC and
 addresses keyed by its interface index, so a frame only ever matches the
 identity of the port it uses. A guard accepts or drops every frame except
-new connections of the port's own addresses, which return to the
-container's chain to meet its rules.
+those of the port's own addresses that start a connection, or go on with one
+the rules haven't judged yet, which return to the container's chain to meet
+its rules.
 
 `guard_out` and then `c<id>_out`, in order:
 
@@ -182,18 +183,22 @@ container's chain to meet its rules.
    most 32 bytes (one link-layer address option), to link-local, link-local
    multicast (`ff02::/16`) or on-link destinations. So neither is routed or
    carries a payload.
-3. Drop connections marked as refused (below).
-4. Accept `ct state established,related`; drop anything else that isn't
-   `new`.
+3. Accept the packets of a connection that the rules let through earlier,
+   which bears their mark (below). Drop those of one marked as refused.
+4. Drop anything else that isn't `new` or `established`, and all replies. An
+   established connection that gets here lacks its mark, and is judged as if
+   it were new.
 5. Count new connections against each line `dfw stats` shows, without a
-   verdict, then accept those matching the outbound allow sets.
+   verdict, then mark as let out (below) and accept those matching the
+   outbound allow sets.
 6. Count and drop.
 
 `guard_in` and `c<id>_in` are the same without the source checks (they
 accept any ARP and any neighbour discovery with hop limit 255), plus a drop
 for IP frames not addressed to the container, so frames the bridge floods to
-every port can't reach the wrong container as "established". The last rule of
-`c<id>_in` marks the connection as refused, then drops it.
+every port can't reach the wrong container as "established". They mark what
+they accept as let in. The last rule of `c<id>_in` marks the connection as
+refused, then drops it.
 
 Allow sets are per container and per family: addresses and ranges for any
 protocol, address · protocol · port for port rules, and addresses for
@@ -223,13 +228,41 @@ identity sets shared by every port, guards shared by every container, no
 empty sets, and counting rules without sets where they can. With 100
 containers and 700 rules, loading takes about half a second.
 
-**Refused connections:** routed traffic to a published port is confirmed by
-conntrack before the bridge drops it, so a compromised container could
-otherwise answer a refused SYN and have the flow count as established. dfw
-sets bit `0x40000000` of the conntrack mark on connections a container's
-inbound chain refuses, and drops marked connections both ways. Each time
-the table changes, it deletes the marked connections, so ones the new rules
-allow can start at once; the rest are refused and marked again.
+**Marks:** that conntrack calls a connection established doesn't show that the
+rules let it through. Conntrack confirms what the host routes, such as traffic
+to a published port, before the bridge sees it. The frame may then be dropped
+because the rules refuse it, its port is still blocked or its source is forged,
+or never be sent, as when the container doesn't answer ARP; and a compromised
+container could still answer it. So a container's chains mark each connection
+they accept, with bit `0x20000000` of the conntrack mark when its outbound rules
+do and `0x10000000` when its inbound rules do. The packets that follow pass a
+container's port only with the mark of its own rules: the outbound one on
+connections it started, the inbound one on the others. On a connection that
+lacks it, the guards drop every reply, and the rules judge what the end that
+started it sends, as if it were new. So one that was tracked before the rules
+could let it through, such as while the container's port was still blocked,
+passes once they do, as soon as that end sends again.
+
+ICMP errors are the exception. Conntrack relates one to the connection it
+quotes, whoever sends it, so a container can send an error about a marked
+connection of another's.
+
+dfw sets bit `0x40000000` on connections a container's inbound chain refuses,
+and drops them both ways. Each time the table changes, it deletes the connections
+with this mark, so ones the new rules allow can start at once; the rest are
+refused and marked again.
+
+A connection that a conntrack helper expects starts with the marks of the one
+that announced it. So it passes if it goes the same way, or if both ends are
+filtered containers, and is dropped otherwise.
+
+Versions up to 0.2.3 didn't mark what they let through. When `dfw run` starts
+with the table of such a version, it sets both marks on the tracked connections
+of the containers in that table, with `conntrack -U`: before it loads its own
+table, and once more right after for those that started meanwhile. So what was
+tracked before an upgrade goes on as it did, whether or not the rules had let
+it through. If the marking fails, dfw logs a warning, and each of those
+connections waits until the end that started it sends again.
 
 ## Resolving rules
 
@@ -295,9 +328,11 @@ A single goroutine handles events one at a time:
 7. It subscribes to nftables change notifications (`NFNLGRP_NFTABLES`). If
    the table changes or disappears outside dfw, it restores it within a
    second (repairs are at most one per second), even while a reconcile waits
-   for Docker to answer, and the 30-second reconcile checks it too. Connections may have started while the table was gone or
-   changed, and would pass as established, so after a repair it cuts every
-   container's connections, and allowed ones reconnect. It does the same if
+   for Docker to answer, and the 30-second reconcile checks it too. Connections
+   that the rules don't allow may have started while the table was gone or
+   changed, and whatever changed it may have marked them as let through, so
+   after a repair it cuts every container's connections, and allowed ones
+   reconnect. It does the same if
    it starts and finds no table. dfw's own loads notify too: when the
    ruleset's generation is still the one the table read back as intended at,
    right after it was loaded, nothing has changed since, and it isn't read

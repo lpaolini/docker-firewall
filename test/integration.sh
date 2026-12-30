@@ -499,7 +499,8 @@ docker rm -f pub pubok >/dev/null
 say "a published port can't be reached with a peer's address as source"
 # fh accepts UDP 9999 from a only. A LAN host (a namespace routed through the
 # host, with reverse-path filtering off) sends to fh's published port as a.
-serve fh -p 18183:9999/udp
+# Nothing listens on fh's 9998: fh answers from it by itself, further down.
+serve fh --cap-add NET_ADMIN -p 18183:9999/udp -p 18184:9998/udp
 { echo "$MAIN"; echo "allow [a] -> [fh]:9999/udp"; } | write_rules $RULES
 wait_rules fh
 yes_ "a -> fh:9999/udp" udp $A "$(ip4 fh)" 9999
@@ -528,10 +529,50 @@ sleep 1
 for _ in 1 2 3; do echo x | ip netns exec dfwlan socat -u - "UDP:$HOSTIP:18183,bind=$(ip4 $A)"; sleep 0.2; done
 wait
 D2=$(fh_drops)
-sysctl -qw net.ipv4.conf.all.rp_filter="$RPF"
-ip netns del dfwlan
 yes_ "from_host dropped the forged packets ($D1 -> $D2)" test "${D2:-0}" -gt "${D1:-0}"
 no_ "fh received a packet with a's address from outside" sh -c "docker exec fh grep -q 'UDP' /tmp/fh"
+
+say "a connection dfw didn't let through can't be continued"
+# Connection tracking knows what the host routes before dfw judges it, so fh,
+# which may send nothing, tries to go on with what the LAN host started.
+tracked() { conntrack -L -p udp 2>/dev/null | grep "sport=$1 dport=$2 " >/dev/null; } # tracked FROM_PORT TO_PORT
+lan() { echo x | ip netns exec dfwlan socat -u - "UDP:$1"; }
+fh_sends() { docker exec fh sh -c "echo x | socat -u - UDP:$1,sourceport=9998"; }
+# fh doesn't answer ARP until the host gives up on it (after 3 s), so the packet
+# never gets as far as its rules.
+docker exec fh ip link set eth0 arp off
+ip neigh flush to "$(ip4 fh)"
+lan "$HOSTIP:18184,sourceport=6001"
+sleep 4
+docker exec fh ip link set eth0 arp on
+yes_ "the LAN host's packet is tracked (so the next check isn't vacuous)" tracked 6001 18184
+ip netns exec dfwlan timeout 4 tcpdump -Z root -l -n -i eth0 -c1 "udp dst port 6001" 2>/dev/null >"$DIR/answer" &
+sleep 1; fh_sends 198.51.100.2:6001; wait $!
+no_ "fh answers a packet its rules never let in" grep -q . "$DIR/answer"
+# That connection now counts as established, without dfw's mark. Once a rule
+# allows it, the LAN host's next packet must still get it going.
+{ echo "$MAIN"; echo "allow 198.51.100.2 -> [fh]:9998/udp"; } | write_rules $RULES
+yes_ "the LAN host's connection is still the one fh answered" sh -c "conntrack -L -p udp 2>/dev/null | grep 'sport=6001 dport=18184 ' | grep -v UNREPLIED | grep -q 'mark=0 '"
+lan "$HOSTIP:18184,sourceport=6001"
+ip netns exec dfwlan timeout 4 tcpdump -Z root -l -n -i eth0 -c1 "udp dst port 6001" 2>/dev/null >"$DIR/answer" &
+sleep 1; fh_sends 198.51.100.2:6001; wait $!
+yes_ "fh answers it once a rule allows it" grep -q . "$DIR/answer"
+lan "$HOSTIP:18184,bind=$(ip4 $A):6002"
+yes_ "the packet forged as a's is tracked" tracked 6002 18184
+docker exec $A sh -c "timeout 4 tcpdump -p -n -i eth0 -c1 'udp dst port 6002' >/tmp/answer 2>/dev/null" &
+sleep 1; fh_sends "$(ip4 $A):6002"; wait $!
+no_ "fh reaches a by answering a packet forged as a's" docker exec $A grep -q UDP /tmp/answer
+ip -n dfwlan addr add "$(ip4 fh)/32" dev lo
+timeout 10 socat UDP4-RECVFROM:6003,bind=198.51.100.1,fork SYSTEM:"echo hi" &
+HI=$!
+sleep 0.5
+lan "198.51.100.1:6003,bind=$(ip4 fh):9998"
+sleep 0.5
+yes_ "the packet forged as fh's is tracked" tracked 9998 6003
+no_ "fh reaches the host by going on with a connection forged as its own" sh -c "docker exec fh sh -c 'echo x | socat -T2 - UDP:198.51.100.1:6003,sourceport=9998' 2>/dev/null | grep -q hi"
+kill $HI 2>/dev/null
+sysctl -qw net.ipv4.conf.all.rp_filter="$RPF"
+ip netns del dfwlan
 echo "$MAIN" | write_rules $RULES
 docker rm -f fh >/dev/null
 

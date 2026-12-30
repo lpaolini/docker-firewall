@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,14 +29,51 @@ func family(a netip.Addr) string {
 
 // ctDelete runs conntrack -D with the given filters. Finding nothing to
 // delete is not an error.
-func ctDelete(a netip.Addr, filters ...string) error {
+func ctDelete(a netip.Addr, filters ...string) error { return conntrack("-D", a, filters...) }
+
+// conntrack runs conntrack -D or -U on the connections of a's family that
+// match args. Finding none is not an error.
+func conntrack(op string, a netip.Addr, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, conntrackPath, append([]string{"-D", "-f", family(a)}, filters...)...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, conntrackPath, append([]string{op, "-f", family(a)}, args...)...).CombinedOutput()
 	if err != nil && !strings.Contains(string(out), " 0 flow entries") {
-		return fmt.Errorf("conntrack -D %s: %v: %s", strings.Join(filters, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("conntrack %s %s: %v: %s", op, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// markOpen marks every tracked connection of addrs as let through by its
+// containers' rules, out and in, and returns why it couldn't, if so. It is for
+// the connections that a table without these marks let through.
+//
+// A connection that a container started has its address as the source of the
+// original direction, and one that it answers, of the reply direction, whatever
+// NAT does to the other addresses. Like a cut, this lists the connections once
+// and then goes only through those of the addresses that have any.
+func markOpen(addrs map[netip.Addr]bool) error {
+	out, _ := strconv.ParseUint(nft.LetOut, 0, 32)
+	in, _ := strconv.ParseUint(nft.LetIn, 0, 32)
+	both := fmt.Sprintf("%#x", out|in)
+	fams := map[string]bool{}
+	for a := range addrs {
+		fams[family(a)] = true
+	}
+	var first error
+	for fam := range fams {
+		found, err := tracked(fam, addrs)
+		if err != nil && first == nil {
+			first = err
+		}
+		for a := range found {
+			for _, f := range []string{"--orig-src", "--reply-src"} {
+				if err := conntrack("-U", a, f, a.String(), "--mark", both+"/"+both); err != nil && first == nil {
+					first = err
+				}
+			}
+		}
+	}
+	return first
 }
 
 // cutAddr deletes every tracked connection to or from a.

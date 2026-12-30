@@ -269,8 +269,8 @@ func TestLinkLocal(t *testing.T) {
 // family). If these rules are ever reordered, a crafted frame could escape.
 //
 // A container's chains start by jumping to the guard chains, which hold the
-// checks that don't depend on its rules; the guards return only new
-// connections from (or to) the port's own addresses.
+// checks that don't depend on its rules; the guards return only connections
+// from (or to) the port's own addresses that the rules haven't judged yet.
 func TestChainOrder(t *testing.T) {
 	out, in := chains(sample().Containers[0])
 	if out[0] != "jump "+guardOut || in[0] != "jump "+guardIn {
@@ -332,18 +332,74 @@ func TestChainOrder(t *testing.T) {
 			t.Errorf("counting rule has a verdict: %q", r)
 		}
 	}
-	// A connection refused earlier (its mark set) must be dropped before the
-	// established/related accept, in both directions, and only new
-	// connections may return from a guard to be judged by the rules.
-	for name, ch := range map[string][]string{"out": gout, "in": gin} {
-		mark := index(ch, "ct mark & "+Denied+" != 0 drop")
-		est := index(ch, "ct state established,related accept")
-		if mark < 0 || est < 0 || mark > est {
-			t.Errorf("%s guard: refused-mark drop (rule %d) must precede the established accept (rule %d)", name, mark, est)
+	// What a chain accepts gets that chain's mark, or its next packets are
+	// dropped, and never the other's, or it would speak for the other end.
+	for mark, ch := range map[string][]string{LetOut: out, LetIn: in} {
+		n := 0
+		for _, r := range ch {
+			if strings.HasSuffix(r, " accept") {
+				n++
+				if !strings.HasSuffix(r, " ct mark set ct mark | "+mark+" accept") {
+					t.Errorf("rule accepts without the mark %s: %q", mark, r)
+				}
+			}
 		}
-		if ch[len(ch)-1] != "ct state != new drop" {
-			t.Errorf("%s guard: its last rule is %q, want the drop of all but new connections", name, ch[len(ch)-1])
+		if n == 0 {
+			t.Errorf("the sample's chain with mark %s accepts nothing", mark)
 		}
+	}
+	// A guard ends with what it does to connections. The packets of an
+	// established one pass only with the mark of the port's own container:
+	// let out if it started the connection, let in if it answers it. And only
+	// if it wasn't refused since (that mark set), which is dropped. Only what
+	// the end that started a connection sends may return to be judged by the
+	// rules. A reply never may: the rules would take it for a new connection
+	// the other way.
+	for name, g := range map[string]struct {
+		rules            []string
+		started, answers string // the mark each direction needs
+	}{"out": {gout, LetOut, LetIn}, "in": {gin, LetIn, LetOut}} {
+		want := []string{
+			"ct direction original ct mark & (" + Denied + " | " + g.started + ") == " + g.started + " ct state established,related accept",
+			"ct direction reply ct mark & (" + Denied + " | " + g.answers + ") == " + g.answers + " ct state established,related accept",
+			"ct mark & " + Denied + " != 0 drop",
+			"ct state != { new, established } drop",
+			"ct direction reply drop",
+		}
+		if got := g.rules[len(g.rules)-len(want):]; !slices.Equal(got, want) {
+			t.Errorf("%s guard ends with %q, want %q", name, got, want)
+		}
+		for _, r := range g.rules[:len(g.rules)-len(want)] {
+			if strings.Contains(r, "ct ") {
+				t.Errorf("%s guard looks at the connection before those: %q", name, r)
+			}
+		}
+	}
+	if LetOut == LetIn || LetOut == Denied || LetIn == Denied {
+		t.Errorf("the marks %s, %s and %s aren't three", LetOut, LetIn, Denied)
+	}
+}
+
+// TestMarks checks that a table of this version is known to mark what it lets
+// through, and one of 0.2.3 not to: dfw run marks the connections open under
+// such a table, once.
+func TestMarks(t *testing.T) {
+	if !Intended(Ruleset{}).Marks() {
+		t.Error("the table doesn't count as marking the connections it lets through")
+	}
+	js, err := os.ReadFile("testdata/sample.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := parseState(js, nil); err != nil || !st.Marks() {
+		t.Errorf("the sample's listing doesn't count as marking: %v", err)
+	}
+	// As 0.2.3 lists a table with one container.
+	old := `{"nftables": [{"chain": {"family": "bridge", "table": "fw", "name": "from_container", "hook": "prerouting", "prio": -150, "policy": "accept"}},
+		{"chain": {"family": "bridge", "table": "fw", "name": "c0123456789abcdef_out"}},
+		{"chain": {"family": "bridge", "table": "fw", "name": "c0123456789abcdef_in"}}]}`
+	if st, err := parseState([]byte(old), nil); err != nil || st.Marks() {
+		t.Errorf("a table of 0.2.3 counts as marking: %v", err)
 	}
 }
 

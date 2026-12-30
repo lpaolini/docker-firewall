@@ -308,6 +308,12 @@ func (r *runner) reconcile() (retry bool) {
 		logf("error: can't clear the confirmation, so the previous rules stay in force: %v", err)
 		return true
 	}
+	// The table of a version up to 0.2.3 didn't mark the connections it let
+	// through, so this one would hold each of them up until the end that
+	// started it sends again. Mark them while that table is still in force,
+	// and again once this one is, for those that started meanwhile.
+	open := r.unmarked(rs)
+	keepOpen(open)
 	start := time.Now()
 	switch loaded, err := r.apply(text, rs); {
 	case !loaded:
@@ -320,6 +326,7 @@ func (r *runner) reconcile() (retry bool) {
 	default:
 		logf("rules applied for %d containers on networks %s in %v", len(rs.Containers), strings.Join(cfg.Networks, ", "), time.Since(start).Round(time.Millisecond))
 	}
+	keepOpen(open)
 	r.rsHash = r.cfgHash
 	if err := saveOpen(cfg.Networks, rs.Open); err != nil {
 		logf("warning: can't record the open bridges for the next boot: %v", err)
@@ -354,6 +361,35 @@ func (r *runner) reconcile() (retry bool) {
 	r.applied = next
 	r.markApplied()
 	return retry || r.busy()
+}
+
+// unmarked returns the addresses whose connections lack the marks of what the
+// rules let through, though they were: those of the containers that the table
+// dfw run started with had rules for, if that table didn't mark, and until
+// the first load. None if every connection is cut after that load anyway.
+func (r *runner) unmarked(rs nft.Ruleset) map[netip.Addr]bool {
+	if r.prev == nil || r.prev.Marks() || r.cutAll {
+		return nil
+	}
+	open := map[netip.Addr]bool{}
+	for _, c := range rs.Containers {
+		for _, p := range c.Ports {
+			for _, a := range []netip.Addr{p.IPv4, p.IPv6} {
+				if a.IsValid() && r.known[p.Ifindex] {
+					open[a] = true
+				}
+			}
+		}
+	}
+	return open
+}
+
+// keepOpen marks the connections of addrs as let through. Failing that, they
+// aren't lost: the rules judge each when the end that started it sends.
+func keepOpen(addrs map[netip.Addr]bool) {
+	if err := markOpen(addrs); err != nil {
+		logf("warning: can't mark the connections open before the upgrade, so some may wait until the end that started them sends: %v", err)
+	}
 }
 
 // lostSince reports whether c's allow sets in the table prev lack anything
@@ -471,8 +507,8 @@ func (r *runner) check(notified bool) {
 	}
 	logf("warning: table changed outside dfw (%s); restoring it", why)
 	// While the table was gone or changed, connections the rules don't allow
-	// may have started, and once it is back they pass as established: cut
-	// every container's, and allowed ones reconnect. Not when the last apply
+	// may have started, and whatever changed it may have marked them as let
+	// through: cut every container's, and allowed ones reconnect. Not when the last apply
 	// didn't read back as intended, since the difference may then be dfw's
 	// own and every check would cut everything. Until the cuts are done, the
 	// rules don't count as confirmed, so a restart in between cuts them.

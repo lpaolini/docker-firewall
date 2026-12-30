@@ -43,11 +43,22 @@ type Port struct {
 	Subnet6 netip.Prefix // the on-link IPv6 subnet, if any
 }
 
-// Denied marks connections that a container's inbound chain refused. Routed
-// traffic (to a published port) is confirmed by conntrack before the bridge
-// sees it, so without the mark a refused connection would still be tracked,
-// and a reply from the container would count as established.
+// Denied marks connections that a container's inbound chain refused, which are
+// deleted when the table changes, so that ones it allows then can start.
 const Denied = "0x40000000"
+
+// LetOut and LetIn mark connections that the outbound chain of the container
+// that started them accepted, and the inbound chain of the one they go to.
+//
+// That a connection is established doesn't show that: conntrack confirms what
+// the host routes, such as to a published port, before the bridge sees it. The
+// frame may then be dropped as its port is blocked or its source forged, or
+// never sent, as when the container doesn't answer ARP. The container could
+// still answer the connection.
+const (
+	LetOut = "0x20000000"
+	LetIn  = "0x10000000"
+)
 
 // LinkLocal returns the EUI-64 link-local address the kernel derives from mac.
 func LinkLocal(mac net.HardwareAddr) netip.Addr {
@@ -270,9 +281,9 @@ func countMatches(a rules.Allow, field string) []string {
 // allowRules returns the rules of c's chain dir for new connections: the
 // rules counting each line, then the accepts.
 func allowRules(c Container, dir string) []string {
-	field, a, lines := "daddr", c.Out, c.CountOut
+	field, mark, a, lines := "daddr", LetOut, c.Out, c.CountOut
 	if dir == "in" {
-		field, a, lines = "saddr", c.In, c.CountIn
+		field, mark, a, lines = "saddr", LetIn, c.In, c.CountIn
 	}
 	var out []string
 	for _, l := range lines {
@@ -282,7 +293,7 @@ func allowRules(c Container, dir string) []string {
 	}
 	for i, s := range allowSets(Key(c.ID)+"_"+dir[:1], a) {
 		if len(s.elems) > 0 {
-			out = append(out, fmt.Sprintf(allowMatch[i], field, "@"+s.name)+" accept")
+			out = append(out, fmt.Sprintf(allowMatch[i], field, "@"+s.name)+" ct mark set ct mark | "+mark+" accept")
 		}
 	}
 	return out
@@ -298,8 +309,17 @@ func strs(rs []rules.Range, suffix string) []string {
 
 // Guard chains: the checks every container's chains start with, which don't
 // depend on its rules. Each container's chain jumps to its guard first; the
-// guard accepts or drops what the rules never judge, and returns only new
-// connections of the port's own IP addresses (docs/how-it-works.md).
+// guard accepts or drops what the rules needn't judge, and returns only
+// connections of the port's own IP addresses that they haven't judged yet
+// (docs/how-it-works.md).
+//
+// A guard accepts the packets of a connection only if the port's own container
+// let it through: out if it started it, else in. An established connection may
+// lack that mark: it was tracked while the port was blocked, say, and the
+// container sent on it before its peer did again. So the rules judge what the
+// end that started it sends, as if it were new. Dropping that instead would
+// block an allowed connection for as long as both ends keep trying. What the
+// other end sends never passes unjudged.
 const (
 	guardOut = "guard_out"
 	guardIn  = "guard_in"
@@ -318,9 +338,11 @@ var guards = map[string][]string{
 		"icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @port_nd iif . icmpv6 taddr @port_nd iif . ip6 daddr @port_ndd accept",
 		"ether type ip iif . ip saddr != @port_ip4 drop",
 		"ether type ip6 iif . ip6 saddr != @port_ip6 drop",
+		letThrough("original", LetOut),
+		letThrough("reply", LetIn),
 		"ct mark & " + Denied + " != 0 drop",
-		"ct state established,related accept",
-		"ct state != new drop",
+		"ct state != { new, established } drop",
+		"ct direction reply drop",
 	},
 	guardIn: {
 		"ether type != { arp, ip, ip6 } drop",
@@ -329,10 +351,19 @@ var guards = map[string][]string{
 		// Frames flooded to every port must not reach the wrong container.
 		"ether type ip oif . ip daddr != @port_ip4 drop",
 		"ether type ip6 oif . ip6 daddr != @port_ip6 drop",
+		letThrough("original", LetIn),
+		letThrough("reply", LetOut),
 		"ct mark & " + Denied + " != 0 drop",
-		"ct state established,related accept",
-		"ct state != new drop",
+		"ct state != { new, established } drop",
+		"ct direction reply drop",
 	},
+}
+
+// letThrough accepts one direction of the connections that have mark, and
+// weren't refused since. Most packets are of such a connection, so they meet
+// these rules before the ones for the others.
+func letThrough(direction, mark string) string {
+	return "ct direction " + direction + " ct mark & (" + Denied + " | " + mark + ") == " + mark + " ct state established,related accept"
 }
 
 // chains returns a container's two chains (docs/how-it-works.md).
@@ -564,6 +595,14 @@ type State struct {
 	Sets     map[string][]string // sets and maps: canonical elements, sorted
 	Rules    string              // fingerprint of every rule, ignoring counters
 	Counters map[string]uint64   // named counters: packets
+}
+
+// Marks reports whether the table marks the connections it lets through
+// (LetOut, LetIn). The tables of versions up to 0.2.3 don't, and have no guard
+// chains.
+func (st *State) Marks() bool {
+	_, ok := st.Chains[guardOut]
+	return ok
 }
 
 // Chain is one chain's properties.

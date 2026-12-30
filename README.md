@@ -217,8 +217,15 @@ command that opens the containers.
 - `sudo nft list table bridge fw` shows the table. Each container has chains
   `c<id>_out` and `c<id>_in`, and a named counter for each line of
   `dfw stats`. The set `open_bridges` lists the bridges dfw leaves alone.
-- dfw uses bit `0x40000000` of the conntrack mark for connections refused by
-  a container's inbound rules. Don't use it for anything else.
+- dfw uses three bits of the conntrack mark: `0x10000000` and `0x20000000` for
+  connections a container's rules let in and out, and `0x40000000` for those
+  its inbound rules refused. Don't use them for anything else. If your own
+  rules use marks on containers' connections, for example to route them
+  through a VPN, mask these bits out both when they set a mark and when they
+  read or restore one (`ct mark & 0x8fffffff`). Otherwise they see a mark on
+  every allowed connection, and a connection that loses dfw's bits is blocked
+  until the end that started it sends again. Versions up to 0.2.3 marked only
+  refused connections, so check such rules before you upgrade.
 - If `dfw.service` stops, containers keep their rules, and new containers on
   filtered networks stay blocked until it is back.
 - If the table is deleted or changed (`nft flush ruleset`, restarting
@@ -290,6 +297,10 @@ table loaded at boot opens the same bridges. As a result:
   reports it running, up to about a second after its process starts. TCP
   retries a dropped connection after about a second; apps with short
   timeouts or no retry must cope on their own.
+- **Conntrack helpers**, if the host has any set up: a connection that a
+  helper expects passes only if it goes the same way as the connection that
+  announced it, or if both ends are filtered containers. Otherwise it is
+  dropped, whatever the rules, as active FTP's data connection is.
 - **Podman on Docker's socket** (the `podman-docker` package) isn't Docker:
   its answers leave out the networks' bridges, so dfw refuses them with an
   error and changes nothing.

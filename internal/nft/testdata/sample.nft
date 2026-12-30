@@ -91,9 +91,11 @@ table bridge fw {
 		icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @port_nd iif . icmpv6 taddr @port_nd iif . ip6 daddr @port_ndd accept
 		ether type ip iif . ip saddr != @port_ip4 drop
 		ether type ip6 iif . ip6 saddr != @port_ip6 drop
+		ct direction original ct mark & (0x40000000 | 0x20000000) == 0x20000000 ct state established,related accept
+		ct direction reply ct mark & (0x40000000 | 0x10000000) == 0x10000000 ct state established,related accept
 		ct mark & 0x40000000 != 0 drop
-		ct state established,related accept
-		ct state != new drop
+		ct state != { new, established } drop
+		ct direction reply drop
 	}
 	chain guard_in {
 		ether type != { arp, ip, ip6 } drop
@@ -101,9 +103,11 @@ table bridge fw {
 		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
 		ether type ip oif . ip daddr != @port_ip4 drop
 		ether type ip6 oif . ip6 daddr != @port_ip6 drop
+		ct direction original ct mark & (0x40000000 | 0x10000000) == 0x10000000 ct state established,related accept
+		ct direction reply ct mark & (0x40000000 | 0x20000000) == 0x20000000 ct state established,related accept
 		ct mark & 0x40000000 != 0 drop
-		ct state established,related accept
-		ct state != new drop
+		ct state != { new, established } drop
+		ct direction reply drop
 	}
 	chain from_host {
 		type filter hook output priority -150; policy accept;
@@ -203,11 +207,11 @@ table bridge fw {
 		ip6 daddr { ::1:0:0-::fffe:ffff:ffff, ::1:0:0:0-64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff, 64:ff9b::1:0:0-64:ff9b:0:ffff:ffff:ffff:ffff:ffff, 64:ff9b:2::-2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff, 2003::-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff, fe00::/9, fec0::/10 } counter name c0123456789abcdef_out_081239ae91cba432
 		ip6 daddr 2001:db8::/32 meta l4proto tcp th dport 443 counter name c0123456789abcdef_out_93ccd7c91feac52e
 		icmp type echo-request ip daddr 10.20.0.0/16 counter name c0123456789abcdef_out_f03b2fbbd032985e
-		ip daddr @c0123456789abcdef_o4 accept
-		ip daddr . meta l4proto . th dport @c0123456789abcdef_o4p accept
-		ip6 daddr @c0123456789abcdef_o6 accept
-		ip6 daddr . meta l4proto . th dport @c0123456789abcdef_o6p accept
-		icmp type echo-request ip daddr @c0123456789abcdef_o4i accept
+		ip daddr @c0123456789abcdef_o4 ct mark set ct mark | 0x20000000 accept
+		ip daddr . meta l4proto . th dport @c0123456789abcdef_o4p ct mark set ct mark | 0x20000000 accept
+		ip6 daddr @c0123456789abcdef_o6 ct mark set ct mark | 0x20000000 accept
+		ip6 daddr . meta l4proto . th dport @c0123456789abcdef_o6p ct mark set ct mark | 0x20000000 accept
+		icmp type echo-request ip daddr @c0123456789abcdef_o4i ct mark set ct mark | 0x20000000 accept
 		counter name c0123456789abcdef_out_drop drop
 	}
 	chain c0123456789abcdef_in {
@@ -217,10 +221,10 @@ table bridge fw {
 		icmp type echo-request ip saddr { 10.0.0.0-10.0.2.14, 10.0.2.16-10.201.250.0, 10.201.250.2-10.255.255.255, 172.16.0.0/12, 192.168.0.0/16 } counter name c0123456789abcdef_in_54a8bee6efb6b1a9
 		icmpv6 type echo-request ip6 saddr fc00::-fd00:250:: counter name c0123456789abcdef_in_54a8bee6efb6b1a9
 		icmpv6 type echo-request ip6 saddr fd00:250::2-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff counter name c0123456789abcdef_in_54a8bee6efb6b1a9
-		ip saddr . meta l4proto . th dport @c0123456789abcdef_i4p accept
-		ip6 saddr . meta l4proto . th dport @c0123456789abcdef_i6p accept
-		icmp type echo-request ip saddr @c0123456789abcdef_i4i accept
-		icmpv6 type echo-request ip6 saddr @c0123456789abcdef_i6i accept
+		ip saddr . meta l4proto . th dport @c0123456789abcdef_i4p ct mark set ct mark | 0x10000000 accept
+		ip6 saddr . meta l4proto . th dport @c0123456789abcdef_i6p ct mark set ct mark | 0x10000000 accept
+		icmp type echo-request ip saddr @c0123456789abcdef_i4i ct mark set ct mark | 0x10000000 accept
+		icmpv6 type echo-request ip6 saddr @c0123456789abcdef_i6i ct mark set ct mark | 0x10000000 accept
 		ct mark set ct mark | 0x40000000 counter name c0123456789abcdef_in_drop drop
 	}
 	counter cfedcba9876543210_out_drop { }

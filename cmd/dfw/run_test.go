@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +166,46 @@ func TestCheckSkipsUnchanged(t *testing.T) {
 		_, err := os.Stat(lists)
 		if read := err == nil; read != tc.reads {
 			t.Errorf("%s: the table was read: %v, want %v", tc.name, read, tc.reads)
+		}
+	}
+}
+
+// TestUnmarked checks whose connections are marked as let through when dfw
+// run starts: those of the containers that the table it finds has rules for,
+// if it is of a version that didn't mark them, and only until the first load.
+func TestUnmarked(t *testing.T) {
+	old := &nft.State{Chains: map[string]nft.Chain{"from_container": {}, "c0123456789abcdef_out": {}}}
+	now := nft.Intended(nft.Ruleset{})
+	port := func(i int, v4, v6 string) nft.Port {
+		p := nft.Port{Ifindex: i, IPv4: netip.MustParseAddr(v4)}
+		if v6 != "" {
+			p.IPv6 = netip.MustParseAddr(v6)
+		}
+		return p
+	}
+	rs := nft.Ruleset{Containers: []nft.Container{
+		{ID: webID, Ports: []nft.Port{port(7, "10.0.0.2", "fd00::2"), port(8, "10.0.1.2", "")}},
+		{ID: "f" + webID[1:], Ports: []nft.Port{port(9, "10.0.0.3", "")}}, // new to the rules
+	}}
+	for _, tc := range []struct {
+		name   string
+		prev   *nft.State
+		cutAll bool
+		want   string
+	}{
+		{"a table of 0.2.3", old, false, "10.0.0.2 10.0.1.2 fd00::2"},
+		{"a table of 0.2.3, and every connection is cut", old, true, ""},
+		{"a table that marks", now, false, ""},
+		{"after the first load", nil, false, ""},
+	} {
+		r := &runner{prev: tc.prev, cutAll: tc.cutAll, known: map[int]bool{7: true, 8: true}}
+		var got []string
+		for a := range r.unmarked(rs) {
+			got = append(got, a.String())
+		}
+		slices.Sort(got)
+		if g := strings.Join(got, " "); g != tc.want {
+			t.Errorf("%s: marks the connections of %q, want %q", tc.name, g, tc.want)
 		}
 	}
 }
