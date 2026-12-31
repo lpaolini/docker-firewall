@@ -137,7 +137,7 @@ comma-separated list. The destination may end in `:port`, `:port/tcp`,
 | `lan` | `rfc1918` plus fc00::/7, except `host` |
 | `host` | The host's own addresses and the gateways of the container's filtered networks |
 | `any` | Every IPv4 and IPv6 address: all the zones above and the ranges `internet` leaves out. `allow [foo] -> any` gives `foo` the outbound access it has without dfw |
-| `dns` | Destination only, no port: the container's upstream DNS servers on port 53, from its `dns:` option, else `"dns"` in `/etc/docker/daemon.json`, else the host's resolv.conf (never the container's own) |
+| `dns` | Destination only, no port: the container's upstream DNS servers on port 53, from its `dns:` option, else `"dns"` in `/etc/docker/daemon.json`, else the host's resolv.conf (never the container's own). Without the first two, Docker 28 and later look names up from the host: `dns` then allows nothing, and lookups work without it (see [Limitations](#limitations)) |
 
 - **One side must be a container.** A rule between two containers opens the
   source's outbound and the destination's inbound.
@@ -293,11 +293,16 @@ table loaded at boot opens the same bridges. As a result:
   all. Keep filtered containers on filtered networks only.
 - **Privileged containers** are filtered at their veth but can escape to the
   host.
-- **DNS through a loopback host resolver** (such as systemd-resolved) is
-  sent by Docker from the host, where dfw can't filter it, so a container
-  without `internet` could tunnel data out through DNS. Set a non-loopback
-  upstream (`dns:` in compose or `"dns"` in `daemon.json`). dfw warns about
-  each affected container.
+- **DNS lookups that Docker sends from the host** can't be filtered: the
+  container resolves names without a `dns` rule, and one without `internet`
+  could tunnel data out through DNS. Docker does this for loopback servers
+  in the host's resolv.conf (such as systemd-resolved) and, from Docker 28,
+  for every server it takes from the host's resolv.conf. Set a non-loopback
+  upstream yourself (`dns:` in compose or `"dns"` in `daemon.json`):
+  lookups then leave through the container, under the `dns` target. dfw
+  warns about each affected container, except those whose rules open DNS
+  servers on the internet anyway (`internet` or `any` with no port, or
+  port 53).
 - **Start-up delay.** A container's allowed traffic opens only once Docker
   reports it running, up to about a second after its process starts. TCP
   retries a dropped connection after about a second; apps with short

@@ -49,6 +49,7 @@ func dockerFake(t *testing.T) *fake {
 		"/networks": `[{"Id":"d0","Name":"bridge","Driver":"bridge","Options":{"com.docker.network.bridge.name":"docker0"}},
 			{"Id":"aaaaaaaaaaaa1234","Name":"web","Driver":"bridge"},
 			{"Id":"bbbbbbbbbbbb1234","Name":"free","Driver":"bridge"}]`,
+		"/version":         `{"Version":"26.1.5+dfsg1"}`,
 		"/containers/json": `[{"Id":"` + webID + `","Names":["/web"]}]`,
 		"/containers/" + webID + "/json": `{"Id":"` + webID + `","Name":"/web","State":{"Running":true},
 			"NetworkSettings":{"Networks":{"web":{"NetworkID":"aaaaaaaaaaaa1234","IPAddress":"172.18.0.2","Gateway":"172.18.0.1"}}}}`,

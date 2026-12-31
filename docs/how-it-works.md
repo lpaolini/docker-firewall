@@ -306,9 +306,13 @@ connections waits until the end that started it sends again.
   `daemon.json`, else the host's resolv.conf (and, behind a loopback stub,
   the systemd-resolved upstreams). Never the container's own resolv.conf,
   which it can write. Loopback servers are reached by Docker from the host,
-  so they can't be filtered and aren't included. On Docker's default
-  `bridge` network, which has no embedded resolver, Docker falls back to
-  8.8.8.8 and 8.8.4.4 when no other server is left, and so does dfw.
+  so they can't be filtered and aren't included. From Docker 28, the same
+  goes for every server Docker takes from the host's resolv.conf: a
+  container with no `dns:` option, on a host with none in `daemon.json`,
+  has no `dns` servers, and its lookups work without a rule. On Docker's
+  default `bridge` network, which has no embedded resolver, the container
+  asks the servers itself, and Docker falls back to 8.8.8.8 and 8.8.4.4
+  when no other server is left, and so does dfw.
 - A container in another's network namespace (`--network container:NAME`)
   sends through that container's veth, so it gets that container's rules.
   A rule naming it matches nothing; when one does, dfw lists the running
@@ -452,7 +456,7 @@ attempts are retried after about a second.
   root, loaded into the real `nft`.
 - `test/gate.sh`: checks the kernel and Docker behaviour dfw depends on
   (`ct state` in a bridge table, the addresses the chains see, first packets
-  never escaping, DNS through the veth). At start, `dfw run` warns if
+  never escaping, where DNS lookups leave from). At start, `dfw run` warns if
   Docker's major version isn't one this test has passed on.
 - `test/integration.sh` and `test/reboot.sh`: end-to-end behaviour, including
   every guarantee above, across reboots, upgrades and package removal.

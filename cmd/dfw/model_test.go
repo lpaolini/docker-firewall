@@ -178,6 +178,8 @@ func TestGatherUnreadable(t *testing.T) {
 			io.WriteString(w, `[{"Id":"aaaaaaaaaaaa1234","Name":"fw","Driver":"bridge"}]`)
 		case "/containers/json":
 			io.WriteString(w, `[{"Id":"`+id+`"}]`)
+		case "/version":
+			io.WriteString(w, `{"Version":"26.1.5+dfsg1"}`)
 		default: // inspect
 			http.Error(w, "busy", http.StatusInternalServerError)
 		}
@@ -266,20 +268,53 @@ func TestUpstreamDNS(t *testing.T) {
 		name, resolv string
 		ctr          *docker.Container
 		daemon       string // daemon.json
+		docker       string // its version
 		direct, via  string
 	}{
-		{"--dns wins", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{"dns": ["1.1.1.1"]}`, "[9.9.9.9]", "[]"},
-		{"daemon.json next", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1", "bad"]}`, "[1.1.1.1]", "[]"},
-		{"host resolv.conf last", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "[10.0.0.53]", "[]"},
-		{"unreadable daemon.json: host resolv.conf", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": [`, "[10.0.0.53]", "[]"},
-		{"loopback stub: its upstreams, stub via host", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "[192.168.1.1 fe80::1]", "[127.0.0.53]"},
-		{"default bridge falls back to Google", "nameserver 127.0.0.1\n", ctr([]string{"127.0.0.1"}, "bridge"), ``, "[8.8.8.8 8.8.4.4]", "[]"},
+		{"--dns wins", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{"dns": ["1.1.1.1"]}`, "26.1.5+dfsg1", "[9.9.9.9]", "[]"},
+		{"daemon.json next", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1", "bad"]}`, "26.1.5+dfsg1", "[1.1.1.1]", "[]"},
+		{"host resolv.conf last", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "27.5.1", "[10.0.0.53]", "[]"},
+		{"unreadable daemon.json: host resolv.conf", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": [`, "26.1.5+dfsg1", "[10.0.0.53]", "[]"},
+		{"loopback stub: its upstreams, stub via host", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "26.1.5+dfsg1", "[192.168.1.1 fe80::1]", "[127.0.0.53]"},
+		{"default bridge falls back to Google", "nameserver 127.0.0.1\n", ctr([]string{"127.0.0.1"}, "bridge"), ``, "26.1.5+dfsg1", "[8.8.8.8 8.8.4.4]", "[]"},
+		{"Docker 28: host resolv.conf via host", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "28.0.4", "[]", "[10.0.0.53]"},
+		{"Docker 29: the stub's upstreams via host too", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "29.10.2", "[]", "[127.0.0.53 192.168.1.1 fe80::1%eth0]"},
+		{"Docker 29: --dns still direct", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{}`, "29.10.2", "[9.9.9.9]", "[]"},
+		{"Docker 29: daemon.json still direct", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1"]}`, "29.10.2", "[1.1.1.1]", "[]"},
+		{"Docker 29: default bridge still direct", "nameserver 10.0.0.53\n", ctr(nil, "bridge"), `{}`, "29.10.2", "[10.0.0.53]", "[]"},
 	} {
 		write(hostResolvConf, tc.resolv)
 		write(daemonJSON, tc.daemon)
-		direct, via := upstreamDNS(tc.ctr, defaultDNS())
+		direct, via := upstreamDNS(tc.ctr, defaultDNS(tc.docker))
 		if fmt.Sprint(direct) != tc.direct || fmt.Sprint(via) != tc.via {
 			t.Errorf("%s: direct %v via host %v, want %s %s", tc.name, direct, via, tc.direct, tc.via)
+		}
+	}
+}
+
+// TestInternetDNS checks which rules make lookups sent from the host not
+// worth a warning: those that open DNS servers on the internet anyway.
+func TestInternetDNS(t *testing.T) {
+	for _, tc := range []struct {
+		to   string
+		want bool
+	}{
+		{"internet", true},
+		{"any", true},
+		{"internet:53/udp", true},
+		{"[db]:5432/tcp, internet", true},
+		{"internet:443/tcp", false},
+		{"internet:icmp", false},
+		{"dns", false},
+		{"lan", false},
+		{"[db]:5432/tcp, 203.0.113.10:443/tcp", false},
+	} {
+		cfg := rules.ParseConfig([]rules.File{{Name: "rules", Text: "network fw\nallow [web] -> " + tc.to + "\n"}})
+		if len(cfg.Errors) > 0 {
+			t.Fatalf("%s: %v", tc.to, cfg.Errors)
+		}
+		if _, out := cfg.For("web", ""); internetDNS(out) != tc.want {
+			t.Errorf("allow [web] -> %s: internetDNS = %v, want %v", tc.to, !tc.want, tc.want)
 		}
 	}
 }

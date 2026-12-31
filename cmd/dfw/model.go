@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -89,7 +90,11 @@ func gather(ctx context.Context, dc *docker.Client, cfg rules.Config, prev map[s
 	if w.hostAddrs, err = hostAddrs(); err != nil {
 		return nil, err
 	}
-	dns := defaultDNS()
+	v, err := dc.Version(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dns := defaultDNS(v.Version)
 	// Docker answers many requests at once much sooner than one by one.
 	type result struct {
 		c   *ctr
@@ -280,7 +285,7 @@ func (w *world) missing() []string {
 	return out
 }
 
-func (w *world) container(ctx context.Context, dc *docker.Client, id string, drivers map[string]string, defaults []string) (*ctr, error) {
+func (w *world) container(ctx context.Context, dc *docker.Client, id string, drivers map[string]string, defaults dnsDefaults) (*ctr, error) {
 	cfg := w.cfg
 	info, err := dc.Inspect(ctx, id)
 	if err != nil {
@@ -360,8 +365,8 @@ func (w *world) container(ctx context.Context, dc *docker.Client, id string, dri
 	}
 	var viaHost []string
 	c.dns, viaHost = upstreamDNS(info, defaults)
-	if len(viaHost) > 0 && len(c.out) > 0 {
-		c.warnings = append(c.warnings, "DNS lookups go through the host's resolver "+strings.Join(viaHost, ", ")+" and can't be filtered")
+	if len(viaHost) > 0 && len(c.out) > 0 && !internetDNS(c.out) {
+		c.warnings = append(c.warnings, "Docker sends its DNS lookups from the host, to "+strings.Join(viaHost, ", ")+", where they can't be filtered")
 	}
 	if len(c.dns) == 0 && usesDNS(c.out) {
 		c.warnings = append(c.warnings, "the dns target has no upstream servers that can be filtered, so it allows nothing")
@@ -451,45 +456,60 @@ func matchPorts(info *docker.Container, networks []string, nsid int, inside []ne
 	return ports
 }
 
+// dnsDefaults is the DNS servers containers without --dns use.
+type dnsDefaults struct {
+	servers []string
+	// fromHost: Docker sends the lookups to all of them from the host, not
+	// only to the loopback ones.
+	fromHost bool
+}
+
 // defaultDNS returns the servers containers without --dns use: like Docker,
 // daemon.json's "dns", else the host's resolv.conf (and the systemd-resolved
-// upstreams behind a loopback stub).
-func defaultDNS() []string {
+// upstreams behind a loopback stub). Docker 28 and later query every server
+// they take from the host's resolv.conf from the host.
+func defaultDNS(dockerVersion string) dnsDefaults {
 	var daemon struct{ DNS []string }
 	if b, err := os.ReadFile(daemonJSON); err == nil && json.Unmarshal(b, &daemon) == nil && len(daemon.DNS) > 0 {
-		return daemon.DNS
+		return dnsDefaults{servers: daemon.DNS}
 	}
-	servers := nameservers(hostResolvConf)
-	for _, s := range servers {
+	major, _, _ := strings.Cut(dockerVersion, ".")
+	n, _ := strconv.Atoi(major)
+	d := dnsDefaults{servers: nameservers(hostResolvConf), fromHost: n >= 28}
+	for _, s := range d.servers {
 		if a, err := netip.ParseAddr(s); err == nil && a.IsLoopback() {
-			return append(servers, nameservers(resolvedConf)...)
+			d.servers = append(d.servers, nameservers(resolvedConf)...)
+			break
 		}
 	}
-	return servers
+	return d
 }
 
 // upstreamDNS returns the servers a container's lookups go to through its
 // own veth, and those Docker reaches from the host instead. It reads only
 // what the host's administrator controls, never the container's resolv.conf,
 // which the container can write: its --dns option, else defaults (defaultDNS).
-func upstreamDNS(info *docker.Container, defaults []string) (direct []netip.Addr, viaHost []string) {
-	servers := info.HostConfig.DNS
+func upstreamDNS(info *docker.Container, defaults dnsDefaults) (direct []netip.Addr, viaHost []string) {
+	servers, fromHost := info.HostConfig.DNS, false
 	if len(servers) == 0 {
-		servers = defaults
+		servers, fromHost = defaults.servers, defaults.fromHost
 	}
+	// The default bridge has no embedded resolver: the container asks the
+	// servers itself.
+	_, onBridge := info.NetworkSettings.Networks["bridge"]
 	for _, s := range servers {
 		a, err := netip.ParseAddr(s)
 		switch {
 		case err != nil:
-		case a.IsLoopback():
+		case fromHost && !onBridge || a.IsLoopback():
 			viaHost = append(viaHost, s)
 		default:
 			direct = append(direct, a.WithZone(""))
 		}
 	}
-	if _, ok := info.NetworkSettings.Networks["bridge"]; ok {
-		// The default bridge has no embedded resolver: Docker drops loopback
-		// servers and falls back to Google's when none are left.
+	if onBridge {
+		// Docker drops loopback servers and falls back to Google's when
+		// none are left.
 		viaHost = nil
 		if len(direct) == 0 {
 			direct = []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("8.8.4.4")}
@@ -521,6 +541,17 @@ func nameservers(path string) []string {
 func usesDNS(es []rules.Entry) bool {
 	for _, e := range es {
 		if e.Zone == rules.ZoneDNS {
+			return true
+		}
+	}
+	return false
+}
+
+// internetDNS reports whether es let the container ask the internet's DNS
+// servers itself: lookups that can't be filtered then give it nothing more.
+func internetDNS(es []rules.Entry) bool {
+	for _, e := range es {
+		if (e.Zone == rules.ZoneInternet || e.Zone == rules.ZoneAny) && (len(e.Protos) == 0 || e.Port == 53) {
 			return true
 		}
 	}
