@@ -434,7 +434,9 @@ attempts are retried after about a second.
 `dfw.service`, `/etc/dfw/rules` (a conffile with commented examples) and
 `/usr/lib/modules-load.d/dfw.conf` (loads `nf_conntrack_bridge`).
 
-- **Install** activates nothing, even after a reboot.
+- **Install** activates nothing, even after a reboot. `dfw.service` starts
+  only once `dfw enable` has written the drop-in, so starting it by hand
+  before that does nothing.
 - **Upgrade** restarts `dfw.service` only if it is running. The table stays
   in the kernel throughout, so no allowed connection drops.
 - **Remove** is refused while dfw is active, since the drop-in would point at

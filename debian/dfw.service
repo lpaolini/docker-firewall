@@ -2,6 +2,9 @@
 Description=dfw: keep container firewall rules in line with Docker
 Documentation=file:/usr/share/doc/dfw/README.md
 After=docker.service
+# Only dfw enable starts filtering: it writes this file first. Started by hand
+# before that, dfw run would load a table that blocks every container.
+ConditionPathExists=/etc/systemd/system/docker.service.d/dfw.conf
 # Never stop restarting: while dfw run is down, new containers stay blocked.
 StartLimitIntervalSec=0
 

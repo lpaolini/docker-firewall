@@ -175,6 +175,8 @@ yes_ "package installed" installed
 yes_ "the package ships a rules file with no rules" sh -c "test -f $RULES && ! grep -v '^#' $RULES | grep -q ."
 no_ "no table after install" nft list table bridge fw
 yes_ "dfw.service neither enabled nor started" sh -c '! systemctl is-enabled -q dfw && ! systemctl is-active -q dfw'
+systemctl start dfw
+no_ "dfw.service started by hand before dfw enable" sh -c 'systemctl is-active -q dfw || nft list table bridge fw >/dev/null 2>&1'
 yes_ "containers still reach the internet" web $N "$EXT"
 
 say "check and enable"
