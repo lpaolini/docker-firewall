@@ -25,6 +25,10 @@ override_dh_installsystemd:
 	# and on upgrade only restart a running dfw.service (see postinst).
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
 
+# The rules file, the man page and the unit point to README.md by that name.
+override_dh_compress:
+	dh_compress -X.md
+
 # The Go linker already strips the binary (-s -w).
 override_dh_strip override_dh_dwz:
 
