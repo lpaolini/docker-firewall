@@ -321,8 +321,9 @@ func strs(rs []rules.Range, suffix string) []string {
 // block an allowed connection for as long as both ends keep trying. What the
 // other end sends never passes unjudged.
 const (
-	guardOut = "guard_out"
-	guardIn  = "guard_in"
+	guardOut   = "guard_out"
+	guardIn    = "guard_in"
+	relatedOut = "related_out"
 )
 
 // ARP and neighbour discovery pass without rules, so they are held to their
@@ -338,10 +339,10 @@ var guards = map[string][]string{
 		"icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @port_nd iif . icmpv6 taddr @port_nd iif . ip6 daddr @port_ndd accept",
 		"ether type ip iif . ip saddr != @port_ip4 drop",
 		"ether type ip6 iif . ip6 saddr != @port_ip6 drop",
-		letThrough("original", LetOut),
-		letThrough("reply", LetIn),
+		letThrough("original", LetOut, "established"),
+		letThrough("reply", LetIn, "established"),
 		"ct mark & " + Denied + " != 0 drop",
-		"ct state != { new, established } drop",
+		"ct state != { new, established } goto " + relatedOut,
 		"ct direction reply drop",
 	},
 	guardIn: {
@@ -351,8 +352,8 @@ var guards = map[string][]string{
 		// Frames flooded to every port must not reach the wrong container.
 		"ether type ip oif . ip daddr != @port_ip4 drop",
 		"ether type ip6 oif . ip6 daddr != @port_ip6 drop",
-		letThrough("original", LetIn),
-		letThrough("reply", LetOut),
+		letThrough("original", LetIn, "established,related"),
+		letThrough("reply", LetOut, "established,related"),
 		"ct mark & " + Denied + " != 0 drop",
 		"ct state != { new, established } drop",
 		"ct direction reply drop",
@@ -360,10 +361,40 @@ var guards = map[string][]string{
 }
 
 // letThrough accepts one direction of the connections that have mark, and
-// weren't refused since. Most packets are of such a connection, so they meet
-// these rules before the ones for the others.
-func letThrough(direction, mark string) string {
-	return "ct direction " + direction + " ct mark & (" + Denied + " | " + mark + ") == " + mark + " ct state established,related accept"
+// weren't refused since, in one of states. Most packets are of such a
+// connection, so they meet these rules before the ones for the others.
+func letThrough(direction, mark, states string) string {
+	return "ct direction " + direction + " ct mark & (" + Denied + " | " + mark + ") == " + mark + " ct state " + states + " accept"
+}
+
+// relatedOutRules judge what a container sends that is neither new nor of an
+// established connection: what conntrack relates to a connection (an ICMP
+// error, or the first packet of a connection that a conntrack helper
+// expected), and what it can't place, which is dropped.
+//
+// Conntrack relates an ICMP error to the connection of the packet it quotes,
+// as sent by the end that received that packet, whoever sends it. So a
+// container could send errors about a connection between two others, to make
+// it fail or to reach an end that its rules don't let it reach. These rules
+// accept what is related to a connection only if that end is the container:
+// the address it has in the connection must be one of the port's own. Where
+// an error goes is the kernel's check: conntrack relates one only if it is
+// addressed to the sender of the quoted packet.
+//
+// The guard gets here with goto, so nothing returns to the container's rules,
+// which would take it for a new connection.
+var relatedOutRules = []string{
+	sentBy("original", LetOut, "ip", "@port_ip4"),
+	sentBy("reply", LetIn, "ip", "@port_ip4"),
+	sentBy("original", LetOut, "ip6", "@port_ip6"),
+	sentBy("reply", LetIn, "ip6", "@port_ip6"),
+	"drop",
+}
+
+// sentBy accepts what goes in direction of a connection that has mark, if the
+// end that sends in that direction has one of the port's own addresses.
+func sentBy(direction, mark, family, set string) string {
+	return "ct direction " + direction + " ct mark & " + mark + " != 0 iif . ct " + direction + " " + family + " saddr " + set + " accept"
 }
 
 // chains returns a container's two chains (docs/how-it-works.md).
@@ -485,6 +516,11 @@ func Render(t Ruleset) string {
 		}
 		w("\t}\n")
 	}
+	w("\tchain %s {\n", relatedOut)
+	for _, r := range relatedOutRules {
+		w("\t\t%s\n", r)
+	}
+	w("\t}\n")
 	w("\tchain from_host {\n\t\ttype filter hook output priority %d; policy accept;\n", Priority)
 	for _, r := range fromHost {
 		w("\t\t%s\n", r)
@@ -798,6 +834,7 @@ func Intended(t Ruleset) *State {
 	for _, g := range []string{guardOut, guardIn} {
 		st.Chains[g] = Chain{Rules: len(guards[g])}
 	}
+	st.Chains[relatedOut] = Chain{Rules: len(relatedOutRules)}
 	for _, c := range t.Containers {
 		addSets(st, sets(c))
 		out, in := chains(c)

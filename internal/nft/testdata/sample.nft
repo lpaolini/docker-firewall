@@ -91,10 +91,10 @@ table bridge fw {
 		icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @port_nd iif . icmpv6 taddr @port_nd iif . ip6 daddr @port_ndd accept
 		ether type ip iif . ip saddr != @port_ip4 drop
 		ether type ip6 iif . ip6 saddr != @port_ip6 drop
-		ct direction original ct mark & (0x40000000 | 0x20000000) == 0x20000000 ct state established,related accept
-		ct direction reply ct mark & (0x40000000 | 0x10000000) == 0x10000000 ct state established,related accept
+		ct direction original ct mark & (0x40000000 | 0x20000000) == 0x20000000 ct state established accept
+		ct direction reply ct mark & (0x40000000 | 0x10000000) == 0x10000000 ct state established accept
 		ct mark & 0x40000000 != 0 drop
-		ct state != { new, established } drop
+		ct state != { new, established } goto related_out
 		ct direction reply drop
 	}
 	chain guard_in {
@@ -108,6 +108,13 @@ table bridge fw {
 		ct mark & 0x40000000 != 0 drop
 		ct state != { new, established } drop
 		ct direction reply drop
+	}
+	chain related_out {
+		ct direction original ct mark & 0x20000000 != 0 iif . ct original ip saddr @port_ip4 accept
+		ct direction reply ct mark & 0x10000000 != 0 iif . ct reply ip saddr @port_ip4 accept
+		ct direction original ct mark & 0x20000000 != 0 iif . ct original ip6 saddr @port_ip6 accept
+		ct direction reply ct mark & 0x10000000 != 0 iif . ct reply ip6 saddr @port_ip6 accept
+		drop
 	}
 	chain from_host {
 		type filter hook output priority -150; policy accept;

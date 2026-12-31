@@ -321,7 +321,7 @@ func TestChainOrder(t *testing.T) {
 		}
 	}
 	for i, r := range gout {
-		if strings.HasSuffix(r, " accept") && !strings.Contains(r, "ct state established,related") &&
+		if strings.HasSuffix(r, " accept") && !strings.HasSuffix(r, " ct state established accept") &&
 			!strings.Contains(r, "@port_arp") && !strings.Contains(r, "@port_nd ") {
 			t.Errorf("out guard accepts by something other than its own identity (rule %d): %q", i, r)
 		}
@@ -354,16 +354,19 @@ func TestChainOrder(t *testing.T) {
 	// if it wasn't refused since (that mark set), which is dropped. Only what
 	// the end that started a connection sends may return to be judged by the
 	// rules. A reply never may: the rules would take it for a new connection
-	// the other way.
+	// the other way. What is related to a connection passes into a container
+	// like the connection's own packets. What a container sends as related
+	// goes to a chain of its own, whose rules no other packet meets.
 	for name, g := range map[string]struct {
 		rules            []string
 		started, answers string // the mark each direction needs
-	}{"out": {gout, LetOut, LetIn}, "in": {gin, LetIn, LetOut}} {
+		states, related  string
+	}{"out": {gout, LetOut, LetIn, "established", "goto " + relatedOut}, "in": {gin, LetIn, LetOut, "established,related", "drop"}} {
 		want := []string{
-			"ct direction original ct mark & (" + Denied + " | " + g.started + ") == " + g.started + " ct state established,related accept",
-			"ct direction reply ct mark & (" + Denied + " | " + g.answers + ") == " + g.answers + " ct state established,related accept",
+			"ct direction original ct mark & (" + Denied + " | " + g.started + ") == " + g.started + " ct state " + g.states + " accept",
+			"ct direction reply ct mark & (" + Denied + " | " + g.answers + ") == " + g.answers + " ct state " + g.states + " accept",
 			"ct mark & " + Denied + " != 0 drop",
-			"ct state != { new, established } drop",
+			"ct state != { new, established } " + g.related,
 			"ct direction reply drop",
 		}
 		if got := g.rules[len(g.rules)-len(want):]; !slices.Equal(got, want) {
@@ -374,6 +377,28 @@ func TestChainOrder(t *testing.T) {
 				t.Errorf("%s guard looks at the connection before those: %q", name, r)
 			}
 		}
+	}
+	// Conntrack relates an ICMP error to the connection of the packet it
+	// quotes, whoever sends it. So what a container sends as related passes
+	// only if the connection has the mark of that direction and the end that
+	// sends in that direction has one of the port's own addresses. Nothing
+	// returns from there to the container's rules, which would take it for
+	// a new connection.
+	wantRelated := []string{
+		"ct direction original ct mark & " + LetOut + " != 0 iif . ct original ip saddr @port_ip4 accept",
+		"ct direction reply ct mark & " + LetIn + " != 0 iif . ct reply ip saddr @port_ip4 accept",
+		"ct direction original ct mark & " + LetOut + " != 0 iif . ct original ip6 saddr @port_ip6 accept",
+		"ct direction reply ct mark & " + LetIn + " != 0 iif . ct reply ip6 saddr @port_ip6 accept",
+		"drop",
+	}
+	if !slices.Equal(relatedOutRules, wantRelated) {
+		t.Errorf("the chain for what a container sends as related is %q, want %q", relatedOutRules, wantRelated)
+	}
+	if rendered := Render(sample()); !strings.Contains(rendered, "\tchain "+relatedOut+" {\n\t\t"+strings.Join(wantRelated, "\n\t\t")+"\n\t}\n") {
+		t.Errorf("the table lacks the chain %s with those rules", relatedOut)
+	}
+	if n := Intended(sample()).Chains[relatedOut].Rules; n != len(wantRelated) {
+		t.Errorf("the intended state counts %d rules in %s, want %d", n, relatedOut, len(wantRelated))
 	}
 	if LetOut == LetIn || LetOut == Denied || LetIn == Denied {
 		t.Errorf("the marks %s, %s and %s aren't three", LetOut, LetIn, Denied)

@@ -101,8 +101,10 @@ table bridge fw {
     oifname "veth*" ip saddr @peers4 counter drop
     oifname "veth*" ip6 saddr @peers6 counter drop
   }
-  chain guard_out { ... }  # checks every container's chains start with
-  chain guard_in { ... }   # (Per-container chains)
+  chain guard_out { ... }    # checks every container's chains start with
+  chain guard_in { ... }
+  chain related_out { ... }  # what a container sends as related to a connection
+  # (Per-container chains)
 }
 ```
 
@@ -183,11 +185,14 @@ its rules.
    most 32 bytes (one link-layer address option), to link-local, link-local
    multicast (`ff02::/16`) or on-link destinations. So neither is routed or
    carries a payload.
-3. Accept the packets of a connection that the rules let through earlier,
-   which bears their mark (below). Drop those of one marked as refused.
-4. Drop anything else that isn't `new` or `established`, and all replies. An
-   established connection that gets here lacks its mark, and is judged as if
-   it were new.
+3. Accept the packets of an established connection that the rules let
+   through earlier, which bears their mark (below). Drop those of one marked
+   as refused.
+4. Pass anything else that isn't `new` or `established` to `related_out`,
+   which accepts what is related to a connection with that mark, such as an
+   ICMP error, only from the end it says it comes from (below), and drops the
+   rest. Drop all replies. An established connection that gets here lacks its
+   mark, and is judged as if it were new.
 5. Count new connections against each line `dfw stats` shows, without a
    verdict, then mark as let out (below) and accept those matching the
    outbound allow sets.
@@ -196,9 +201,10 @@ its rules.
 `guard_in` and `c<id>_in` are the same without the source checks (they
 accept any ARP and any neighbour discovery with hop limit 255), plus a drop
 for IP frames not addressed to the container, so frames the bridge floods to
-every port can't reach the wrong container as "established". They mark what
-they accept as let in. The last rule of `c<id>_in` marks the connection as
-refused, then drops it.
+every port can't reach the wrong container as "established". They accept
+what is related to a connection as they do its own packets, by its mark, and
+mark what they accept as let in. The last rule of `c<id>_in` marks the
+connection as refused, then drops it.
 
 Allow sets are per container and per family: addresses and ranges for any
 protocol, address · protocol · port for port rules, and addresses for
@@ -243,9 +249,18 @@ started it sends, as if it were new. So one that was tracked before the rules
 could let it through, such as while the container's port was still blocked,
 passes once they do, as soon as that end sends again.
 
-ICMP errors are the exception. Conntrack relates one to the connection it
-quotes, whoever sends it, so a container can send an error about a marked
-connection of another's.
+Conntrack doesn't ask who sent an ICMP error. It relates it to the connection
+of the packet it quotes, as if the end that received that packet had sent it,
+and checks only that it is addressed to the packet's sender. An error for a
+container may come from any router on the way, so it passes by the
+connection's mark. But one that a container sends could be about a connection
+between two others, to make it fail or to reach an end that no rule lets the
+container reach. So `related_out` accepts what a container sends as related to
+a connection only if the end it stands for is the container: the address that
+end has in the connection (`ct original saddr` or `ct reply saddr`, by the
+direction) must be one of the port's own. A container can then send errors
+only about its own connections that its rules let through, and only to their
+other end.
 
 dfw sets bit `0x40000000` on connections a container's inbound chain refuses,
 and drops them both ways. Each time the table changes, it deletes the connections

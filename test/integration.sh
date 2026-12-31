@@ -481,6 +481,33 @@ tsreq() { # tsreq FROM TO
 yes_ "d -> ic3 (lan -> ic3, every protocol): an ICMP timestamp request arrives" tsreq $D ic3
 no_ "d -> ic2 (lan -> ic2:icmp, ping only): an ICMP timestamp request" tsreq $D ic2
 docker rm -f ic1 ic2 ic3 >/dev/null
+# Connection tracking takes an ICMP error for part of the connection of the
+# packet it quotes, whoever sends it. So n, which may send nothing, tells a
+# that the port it reached on b is closed; then b says so itself, in the same
+# bytes: a port unreachable (type 3, code 3) with the IP and UDP headers of a's
+# packet, as printf escapes.
+unreach() { # unreach SRC SPORT DST DPORT
+	local b=(3 3 0 0 0 0 0 0 0x45 0 0 29 0 1 0 0 64 17 0 0 ${1//./ } ${3//./ } $(($2 >> 8)) $(($2 & 255)) $(($4 >> 8)) $(($4 & 255)) 0 9 0 0) s=0 i
+	for ((i = 0; i < ${#b[@]}; i += 2)); do s=$((s + (b[i] << 8) + b[i + 1])); done
+	s=$(((s & 0xffff) + (s >> 16)))
+	s=$((~((s & 0xffff) + (s >> 16)) & 0xffff))
+	b[2]=$((s >> 8)) b[3]=$((s & 255))
+	printf '\\%03o' "${b[@]}"
+}
+heard() { # heard FROM [TO]: FROM sends TO (a) that error; did TO's tcpdump see it arrive?
+	local to=${2:-$A}
+	docker exec "$to" sh -c "timeout 4 tcpdump -p -n -i eth0 -c1 'icmp[0] == 3 and src $(ip4 "$1")' >/tmp/err 2>/dev/null" &
+	sleep 1
+	docker exec "$1" sh -c "printf '$UNREACH' | socat -u - IP4-SENDTO:$(ip4 "$to"):1"
+	wait
+	docker exec "$to" grep -q ICMP /tmp/err
+}
+docker exec $A sh -c "echo x | socat -T2 - UDP:$(ip4 $B):5432,sourceport=7001" >/dev/null 2>&1
+UNREACH=$(unreach "$(ip4 $A)" 7001 "$(ip4 $B)" 5432)
+yes_ "a's connection to b is tracked, let out by a's rules and in by b's" sh -c "conntrack -L -p udp 2>/dev/null | grep 'sport=7001 dport=5432 ' | grep -q 'mark=805306368 '"
+no_ "n tells a that b's port is closed" heard $N
+yes_ "b tells a so itself (so the check above isn't vacuous)" heard $B
+no_ "b sends that error to lanhost, which didn't send the packet it quotes" heard $B $L
 
 say "published ports: only what the rules allow"
 serve pub -p 18181:80
