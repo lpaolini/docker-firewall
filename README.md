@@ -1,6 +1,6 @@
 ![dfw](docs/images/teaser.png)
 
-# `dfw` — No fuss. No nonsense. No exceptions.
+# No fuss. No nonsense. No exceptions.
 
 *An MIT-licensed Docker firewall that quietly gets the job done.*
 
