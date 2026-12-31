@@ -230,6 +230,11 @@ command that opens the containers.
   filtered networks stay blocked until it is back.
 - If the table is deleted or changed (`nft flush ruleset`, restarting
   `nftables.service`), the kernel notifies dfw, which restores it at once.
+- To keep Docker stopped, stop its socket too:
+  `sudo systemctl stop docker.socket docker.service`. dfw reconnects as soon
+  as Docker goes away, and while `docker.socket` is active, as it is by
+  default, that connection starts Docker again. With both stopped, dfw logs
+  an error every 2 seconds until Docker is back.
 
 ### Multiple networks
 
