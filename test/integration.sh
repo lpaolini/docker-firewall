@@ -775,11 +775,17 @@ C1=$(docker exec $B grep -c tick /tmp/gap 2>/dev/null); sleep 2; C2=$(docker exe
 no_ "b -> a kept flowing after the repair ($C1 -> $C2 lines)" sh -c "[ '$C2' -gt '$C1' ]"
 yes_ "a -> b allowed again after the cut" tcp $A "$(ip4 $B)" 5432
 
-say "Docker restart without dfw run: the boot table"
-docker compose -p $P -f "$DIR/compose.yaml" down -t 0 >/dev/null 2>&1
+say "Docker restart without dfw run: an intact table stays, a missing one is loaded"
+# With dfw run down, only dfw init can replace the table, which still holds
+# the containers' rules. Every load gives the table a new handle.
+table_handle() { nft -a list table bridge fw 2>/dev/null | sed -n '1s/.*# handle //p'; }
 systemctl stop dfw
-nft delete table bridge fw
+docker compose -p $P -f "$DIR/compose.yaml" down -t 0 >/dev/null 2>&1
+H=$(table_handle)
 systemctl restart docker # also restores Docker's own rules, gone with the flush
+yes_ "the drop-in's dfw init left the intact table alone (handle $H)" test -n "$H" -a "$(table_handle)" = "$H"
+nft delete table bridge fw
+systemctl restart docker
 yes_ "the drop-in's dfw init loaded the table" sh -c "nft list table bridge fw >/dev/null"
 yes_ "it leaves the recorded bridges open" sh -c "nft list set bridge fw open_bridges | grep -q docker0"
 yes_ "a container on the default bridge reaches the internet" docker run --rm "$IMG" curl -s -m5 -o /dev/null "http://$EXT/"
