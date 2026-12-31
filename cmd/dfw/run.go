@@ -258,10 +258,7 @@ func (r *runner) reconcile() (retry bool) {
 		logf("error: can't read Docker, keeping the current rules: %v", err)
 		return true
 	}
-	r.ctrs = map[string]*ctr{}
-	for _, c := range w.ctrs {
-		r.ctrs[c.info.ID] = c
-	}
+	r.ctrs = w.byID()
 	r.cleared = w.holdUnlisted(r.cleared)
 	r.report(w)
 	rs := w.ruleset()
