@@ -458,4 +458,5 @@ attempts are retried after about a second.
   every guarantee above, across reboots, upgrades and package removal.
 
 All three scripts need root on a disposable Debian 13 machine;
-`test/vm.sh` creates one.
+`test/vm.sh` creates one. `test/ci.sh` runs everything CI runs in one go:
+the checks and the package build on your machine, the rest in that VM.
