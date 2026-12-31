@@ -326,10 +326,21 @@ func TestChainOrder(t *testing.T) {
 			t.Errorf("out guard accepts by something other than its own identity (rule %d): %q", i, r)
 		}
 	}
-	// Counting rules only count: they must never decide a packet's fate.
-	for _, r := range append(slices.Clone(out[1:len(out)-1]), in[1:len(in)-1]...) {
-		if strings.Contains(r, "counter") && (strings.HasSuffix(r, " accept") || strings.HasSuffix(r, " drop")) {
-			t.Errorf("counting rule has a verdict: %q", r)
+	// Counting rules only count: they must never decide a packet's fate. And
+	// they count a connection once, while it lacks the mark their chain's
+	// accept gives it: one that is never answered stays new, so every packet
+	// of it gets to them.
+	for mark, ch := range map[string][]string{LetOut: out[1 : len(out)-1], LetIn: in[1 : len(in)-1]} {
+		for _, r := range ch {
+			if !strings.Contains(r, "counter") {
+				continue
+			}
+			if strings.HasSuffix(r, " accept") || strings.HasSuffix(r, " drop") {
+				t.Errorf("counting rule has a verdict: %q", r)
+			}
+			if !strings.HasPrefix(r, "ct mark & "+mark+" == 0 ") {
+				t.Errorf("counting rule counts every packet of a connection that isn't answered: %q", r)
+			}
 		}
 	}
 	// What a chain accepts gets that chain's mark, or its next packets are

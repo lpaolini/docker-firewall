@@ -280,6 +280,10 @@ func countMatches(a rules.Allow, field string) []string {
 
 // allowRules returns the rules of c's chain dir for new connections: the
 // rules counting each line, then the accepts.
+//
+// A connection stays new until its other end answers, so every packet of one
+// that is never answered, such as one-way UDP, gets here. It is counted only
+// while it lacks the mark that the accept below gives it: once.
 func allowRules(c Container, dir string) []string {
 	field, mark, a, lines := "daddr", LetOut, c.Out, c.CountOut
 	if dir == "in" {
@@ -288,7 +292,7 @@ func allowRules(c Container, dir string) []string {
 	var out []string
 	for _, l := range lines {
 		for _, m := range countMatches(l.Allow, field) {
-			out = append(out, m+" counter name "+CounterName(c.ID, dir, l.Line))
+			out = append(out, "ct mark & "+mark+" == 0 "+m+" counter name "+CounterName(c.ID, dir, l.Line))
 		}
 	}
 	for i, s := range allowSets(Key(c.ID)+"_"+dir[:1], a) {

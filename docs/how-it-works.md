@@ -193,9 +193,9 @@ its rules.
    ICMP error, only from the end it says it comes from (below), and drops the
    rest. Drop all replies. An established connection that gets here lacks its
    mark, and is judged as if it were new.
-5. Count new connections against each line `dfw stats` shows, without a
-   verdict, then mark as let out (below) and accept those matching the
-   outbound allow sets.
+5. Count connections that don't have the mark yet against each line
+   `dfw stats` shows, without a verdict, then mark as let out (below) and
+   accept those matching the outbound allow sets.
 6. Count and drop.
 
 `guard_in` and `c<id>_in` are the same without the source checks (they
@@ -218,7 +218,10 @@ Each line `dfw stats` shows (one peer and port) has a named counter,
 text, and is counted by rules with the line's own addresses inline, placed
 before the accepts so that they see every new connection: one rule per
 address (with its protocol and port), or, past four, one per kind, protocol
-and port with the addresses in an anonymous set. A connection that
+and port with the addresses in an anonymous set. Conntrack calls a
+connection new until its other end answers, so every packet of one that is
+never answered, such as one-way UDP, gets to these rules. They count it only
+while it lacks the mark the accept gives it, so once. A connection that
 matches overlapping lines counts on each. The drop rules count into
 `c<id>_out_drop` and `c<id>_in_drop`. `dfw stats` reads them from the table
 and finds a line's counter by the same hash. Since every change replaces the
