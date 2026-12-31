@@ -21,6 +21,9 @@ type Client struct {
 	stream *http.Client // the events stream, which never ends
 }
 
+// timeout is how long Docker has to answer a request. Tests shorten it.
+var timeout = 15 * time.Second
+
 // New returns a client for the socket at path.
 func New(path string) *Client {
 	tr := &http.Transport{
@@ -29,9 +32,13 @@ func New(path string) *Client {
 		},
 		MaxIdleConns:        8,
 		MaxIdleConnsPerHost: 8, // as many as dfw's concurrent requests
+		// Also for the events stream, which has no other limit: a Docker that
+		// is still starting behind its systemd socket accepts the connection
+		// and answers nothing, and dfw run opens the stream from its only loop.
+		ResponseHeaderTimeout: timeout,
 	}
 	return &Client{
-		hc:     &http.Client{Transport: tr, Timeout: 15 * time.Second},
+		hc:     &http.Client{Transport: tr, Timeout: timeout},
 		stream: &http.Client{Transport: tr},
 	}
 }
