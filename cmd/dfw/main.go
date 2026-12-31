@@ -240,7 +240,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 		fmt.Println("note: the rules differ from those applied; dfw diff shows how, and dfw apply applies them")
 	}
 	for _, e := range cfg.Errors {
-		fmt.Printf("ERROR %s\n", e)
+		fmt.Printf("ERROR: %s\n", e)
 	}
 	if len(cfg.Networks) == 0 {
 		return len(cfg.Errors), files, nil
@@ -250,7 +250,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 		return 0, nil, err
 	}
 	if p != "" {
-		fmt.Printf("ERROR %s\n", p)
+		fmt.Printf("ERROR: %s\n", p)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -271,12 +271,12 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 
 	fmt.Print(w.show(nil))
 	for _, p := range w.problems {
-		fmt.Printf("ERROR %s\n", p)
+		fmt.Printf("ERROR: %s\n", p)
 	}
 	if u := w.unmatched(); len(u) > 0 {
 		fmt.Println()
 		for _, x := range u {
-			fmt.Printf("warning %s\n", x)
+			fmt.Printf("warning: %s\n", x)
 		}
 	}
 	if len(w.unknown) > 0 {
@@ -418,10 +418,10 @@ func (w *world) show(counts map[string]uint64) string {
 			}
 			if counts == nil {
 				for _, e := range c.errors {
-					p("    ERROR   %s\n", e)
+					p("    ERROR:   %s\n", e)
 				}
 				for _, e := range c.warnings {
-					p("    warning %s\n", e)
+					p("    warning: %s\n", e)
 				}
 			}
 		}

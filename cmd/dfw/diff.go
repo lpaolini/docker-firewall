@@ -33,7 +33,7 @@ func cmdDiff(file string) error {
 	cfg := rules.ParseConfig(files)
 	if len(cfg.Errors) > 0 {
 		for _, e := range cfg.Errors {
-			fmt.Printf("ERROR %s\n", e)
+			fmt.Printf("ERROR: %s\n", e)
 		}
 		return fmt.Errorf("the rules have %d errors, which dfw apply refuses", len(cfg.Errors))
 	}
