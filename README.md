@@ -296,13 +296,14 @@ table loaded at boot opens the same bridges. As a result:
 - **DNS lookups that Docker sends from the host** can't be filtered: the
   container resolves names without a `dns` rule, and one without `internet`
   could tunnel data out through DNS. Docker does this for loopback servers
-  in the host's resolv.conf (such as systemd-resolved) and, from Docker 28,
+  in the host's resolv.conf (such as a local dnsmasq) and, from Docker 28,
   for every server it takes from the host's resolv.conf. Set a non-loopback
   upstream yourself (`dns:` in compose or `"dns"` in `daemon.json`):
   lookups then leave through the container, under the `dns` target. dfw
-  warns about each affected container, except those whose rules open DNS
-  servers on the internet anyway (`internet` or `any` with no port, or
-  port 53).
+  warns about each container that can look names up this way though its
+  rules don't allow it, and says which of the two it is. Rules allow it
+  with `dns`, or by opening DNS servers on the internet anyway (`internet`
+  or `any` with no port, or port 53).
 - **Start-up delay.** A container's allowed traffic opens only once Docker
   reports it running, up to about a second after its process starts. TCP
   retries a dropped connection after about a second; apps with short

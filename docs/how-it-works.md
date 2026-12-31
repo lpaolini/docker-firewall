@@ -303,10 +303,13 @@ connections waits until the end that started it sends again.
   and IPv6 address, `host` included.
 - `dns` is the container's upstream servers on port 53, taken from settings
   the host's administrator controls: the container's `dns:` option, else
-  `daemon.json`, else the host's resolv.conf (and, behind a loopback stub,
-  the systemd-resolved upstreams). Never the container's own resolv.conf,
-  which it can write. Loopback servers are reached by Docker from the host,
-  so they can't be filtered and aren't included. From Docker 28, the same
+  `daemon.json`, else the host's resolv.conf (or, when systemd-resolved's
+  stub 127.0.0.53 is the only server there, its list of upstreams in
+  `/run/systemd/resolve/resolv.conf`, as Docker does). Never the container's
+  own resolv.conf, which it can write. Loopback servers are reached by
+  Docker from the host, so they can't be filtered and aren't included. A
+  container that can look names up this way, with no rule that allows it,
+  gets a warning that says why. From Docker 28, the same
   goes for every server Docker takes from the host's resolv.conf: a
   container with no `dns:` option, on a host with none in `daemon.json`,
   has no `dns` servers, and its lookups work without a rule. On Docker's

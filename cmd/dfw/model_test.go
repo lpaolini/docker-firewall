@@ -271,23 +271,60 @@ func TestUpstreamDNS(t *testing.T) {
 		docker       string // its version
 		direct, via  string
 	}{
-		{"--dns wins", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{"dns": ["1.1.1.1"]}`, "26.1.5+dfsg1", "[9.9.9.9]", "[]"},
-		{"daemon.json next", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1", "bad"]}`, "26.1.5+dfsg1", "[1.1.1.1]", "[]"},
-		{"host resolv.conf last", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "27.5.1", "[10.0.0.53]", "[]"},
-		{"unreadable daemon.json: host resolv.conf", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": [`, "26.1.5+dfsg1", "[10.0.0.53]", "[]"},
-		{"loopback stub: its upstreams, stub via host", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "26.1.5+dfsg1", "[192.168.1.1 fe80::1]", "[127.0.0.53]"},
-		{"default bridge falls back to Google", "nameserver 127.0.0.1\n", ctr([]string{"127.0.0.1"}, "bridge"), ``, "26.1.5+dfsg1", "[8.8.8.8 8.8.4.4]", "[]"},
-		{"Docker 28: host resolv.conf via host", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "28.0.4", "[]", "[10.0.0.53]"},
-		{"Docker 29: the stub's upstreams via host too", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "29.10.2", "[]", "[127.0.0.53 192.168.1.1 fe80::1%eth0]"},
-		{"Docker 29: --dns still direct", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{}`, "29.10.2", "[9.9.9.9]", "[]"},
-		{"Docker 29: daemon.json still direct", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1"]}`, "29.10.2", "[1.1.1.1]", "[]"},
-		{"Docker 29: default bridge still direct", "nameserver 10.0.0.53\n", ctr(nil, "bridge"), `{}`, "29.10.2", "[10.0.0.53]", "[]"},
+		{"--dns wins", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{"dns": ["1.1.1.1"]}`, "26.1.5+dfsg1", "[9.9.9.9]", ""},
+		{"daemon.json next", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1", "bad"]}`, "26.1.5+dfsg1", "[1.1.1.1]", ""},
+		{"host resolv.conf last", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "27.5.1", "[10.0.0.53]", ""},
+		{"unreadable daemon.json: host resolv.conf", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": [`, "26.1.5+dfsg1", "[10.0.0.53]", ""},
+		{"systemd-resolved's stub alone: its upstreams", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "26.1.5+dfsg1", "[192.168.1.1 fe80::1]", ""},
+		{"another loopback server: via host", "nameserver 127.0.0.1\nnameserver 10.0.0.53\n", ctr(nil, "fw"), ``, "27.5.1", "[10.0.0.53]", "its loopback servers (127.0.0.1)"},
+		{"default bridge falls back to Google", "nameserver 127.0.0.1\n", ctr([]string{"127.0.0.1"}, "bridge"), ``, "26.1.5+dfsg1", "[8.8.8.8 8.8.4.4]", ""},
+		{"Docker 28: host resolv.conf via host", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{}`, "28.0.4", "[]", "its resolv.conf (10.0.0.53)"},
+		{"Docker 29: the stub's upstreams via host too", "nameserver 127.0.0.53\n", ctr(nil, "fw"), ``, "29.10.2", "[]", "its resolv.conf (192.168.1.1, fe80::1%eth0)"},
+		{"Docker 29: --dns still direct", "nameserver 10.0.0.53\n", ctr([]string{"9.9.9.9"}, "fw"), `{}`, "29.10.2", "[9.9.9.9]", ""},
+		{"Docker 29: daemon.json still direct", "nameserver 10.0.0.53\n", ctr(nil, "fw"), `{"dns": ["1.1.1.1"]}`, "29.10.2", "[1.1.1.1]", ""},
+		{"Docker 29: default bridge still direct", "nameserver 10.0.0.53\n", ctr(nil, "bridge"), `{}`, "29.10.2", "[10.0.0.53]", ""},
 	} {
 		write(hostResolvConf, tc.resolv)
 		write(daemonJSON, tc.daemon)
 		direct, via := upstreamDNS(tc.ctr, defaultDNS(tc.docker))
-		if fmt.Sprint(direct) != tc.direct || fmt.Sprint(via) != tc.via {
-			t.Errorf("%s: direct %v via host %v, want %s %s", tc.name, direct, via, tc.direct, tc.via)
+		if fmt.Sprint(direct) != tc.direct || via != tc.via {
+			t.Errorf("%s: direct %v via host %q, want %s %q", tc.name, direct, via, tc.direct, tc.via)
+		}
+	}
+}
+
+// TestDNSWarnings checks that a container is warned when it can look names
+// up though no rule of its own allows it, and when its dns rule opens nothing.
+func TestDNSWarnings(t *testing.T) {
+	const via = "its loopback servers (127.0.0.1)"
+	const sideEffect = "dns allowed without a rule: Docker is resolving names from the host, via " + via
+	const nothing = "the dns target has no upstream servers, so it allows nothing"
+	server := []netip.Addr{netip.MustParseAddr("10.0.0.53")}
+	for _, tc := range []struct {
+		name, to string // to: its outbound rule, if any
+		direct   []netip.Addr
+		viaHost  string
+		want     string
+	}{
+		{"no outbound rule, lookups from the host", "", nil, via, sideEffect},
+		{"a rule that isn't for lookups", "internet:443/tcp", nil, via, sideEffect},
+		{"a dns rule", "internet:443/tcp, dns", nil, via, ""},
+		{"internet's DNS servers allowed", "internet", nil, via, ""},
+		{"no outbound rule, lookups through the veth", "", server, "", ""},
+		{"a dns rule with a server to open", "dns", server, "", ""},
+		{"a dns rule with no server at all", "dns", nil, "", nothing},
+	} {
+		text := "network fw\nallow lan -> [web]\n"
+		if tc.to != "" {
+			text += "allow [web] -> " + tc.to + "\n"
+		}
+		cfg := rules.ParseConfig([]rules.File{{Name: "rules", Text: text}})
+		if len(cfg.Errors) > 0 {
+			t.Fatalf("%s: %v", tc.name, cfg.Errors)
+		}
+		_, out := cfg.For("web", "")
+		if got := strings.Join(dnsWarnings(out, tc.direct, tc.viaHost), "; "); got != tc.want {
+			t.Errorf("%s: warnings %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
